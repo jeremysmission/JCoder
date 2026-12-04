@@ -106,8 +106,6 @@ def create_wired_agent(config: Optional[Any] = None, backend: Optional[Any] = No
         Working directory for file tools.
     """
     from agent.config_loader import load_agent_config, build_agent_from_config
-    from agent.core import Agent
-
     # Use caller's config or load from YAML
     agent_config = config
     if agent_config is None:
@@ -118,24 +116,9 @@ def create_wired_agent(config: Optional[Any] = None, backend: Optional[Any] = No
     if agent_config is not None and working_dir != ".":
         agent_config.working_dir = working_dir
 
-    stack = build_agent_from_config(agent_config)
-
-    # Honor caller-provided backend by replacing the one from config
-    if backend is not None:
-        stack["backend"] = backend
-        # Rebuild agent with caller's backend
-        agent = Agent(
-            backend=backend,
-            tools=stack["tools"],
-            system_prompt=getattr(stack["agent"], "_system_prompt", None),
-            max_iterations=agent_config.max_iterations if agent_config else 50,
-            max_tokens_budget=agent_config.max_tokens_budget if agent_config else 500_000,
-            session_store=stack.get("session_store"),
-            logger=stack.get("logger"),
-            context_window=(getattr(agent_config, "context_window", 0) or None),
-        )
-    else:
-        agent = stack["agent"]
+    stack = (build_agent_from_config(agent_config, backend=backend)
+             if backend is not None else build_agent_from_config(agent_config))
+    agent = stack["agent"]
 
     memory = stack.get("memory")
 

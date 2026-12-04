@@ -386,6 +386,7 @@ def _with_skills(system_prompt: str, skills: Any, context_window: int,
 
 def build_agent_from_config(
     config: Optional[AgentConfig] = None,
+    backend: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Build the complete agent stack from config.
 
@@ -405,37 +406,42 @@ def build_agent_from_config(
     Graceful degradation: if memory, session, or logging fail to
     initialise, they are set to None with a warning instead of
     crashing the whole stack.
+
+    An explicit backend is used as-is without constructing the configured
+    model transport or resolving its unused credentials. Other optional
+    subsystems still follow config; this does not disable embedding/memory.
     """
     if config is None:
         config = load_agent_config()
 
-    # -- Network policy, then API key for the endpoint in use --------------
-    _guard_endpoint(config)
-    api_key = resolve_api_key(config)
-
     # -- LLM backend -------------------------------------------------------
-    from agent.llm_backend import create_backend
+    if backend is None:
+        # Only resolve credentials/policy for an endpoint that will be used.
+        # A caller-supplied backend already owns its transport and must not
+        # construct or contact an unrelated configured model first.
+        _guard_endpoint(config)
+        api_key = resolve_api_key(config)
+        from agent.llm_backend import create_backend
 
-    think = config.think if config.think is not None else config.ollama_think
-    extra_body = dict(config.extra_body)
-    if config.backend == "openai" and config.think is False:
-        # Qwen-style servers (Strata, llama.cpp, vLLM) think by default; the
-        # switch travels in the request body.  A server that does not know
-        # the field has it dropped by the backend after one rejected call.
-        template = dict(extra_body.get("chat_template_kwargs") or {})
-        template.setdefault("enable_thinking", False)
-        extra_body["chat_template_kwargs"] = template
+        think = config.think if config.think is not None else config.ollama_think
+        extra_body = dict(config.extra_body)
+        if config.backend == "openai" and config.think is False:
+            # Qwen-style servers think by default; the switch travels in
+            # the request body and is dropped after a rejecting response.
+            template = dict(extra_body.get("chat_template_kwargs") or {})
+            template.setdefault("enable_thinking", False)
+            extra_body["chat_template_kwargs"] = template
 
-    backend = create_backend(
-        backend_type=config.backend,
-        endpoint=config.endpoint,
-        model=config.model,
-        api_key=api_key,
-        think=think,
-        context_window=config.context_window,
-        extra_body=extra_body,
-        headers=config.headers,
-    )
+        backend = create_backend(
+            backend_type=config.backend,
+            endpoint=config.endpoint,
+            model=config.model,
+            api_key=api_key,
+            think=think,
+            context_window=config.context_window,
+            extra_body=extra_body,
+            headers=config.headers,
+        )
 
     # -- Embedder (optional) -----------------------------------------------
     embedder = _build_embedder(config)
