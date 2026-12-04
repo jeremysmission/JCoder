@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from core.learning_recency import describe_time, since_epoch
 from core.recency import parse_timestamp
-from core.outcome_verification import verified_reward
+from core.outcome_verification import load_stored_evidence, verified_reward
 
 log = logging.getLogger(__name__)
 
@@ -127,8 +127,14 @@ def collect_whats_new(
 
     def from_memory():
         for item in memory.recent(since=since, limit=per_source):
-            yield Finding("memory", parse_timestamp(item.get("timestamp")) or 0.0,
-                          _one_line(item.get("content", ""), 200), "memory")
+            evidence = load_stored_evidence(item.get("verification"))
+            if verified_only and evidence.reward is None:
+                continue
+            caption = ("unverified reference" if evidence.reward is None else
+                       f"host-checked {evidence.verdict} ({evidence.verifier_id})")
+            yield Finding("unverified" if evidence.reward is None else "memory",
+                          parse_timestamp(item.get("timestamp")) or 0.0,
+                          f"{caption}: {_one_line(item.get('content', ''), 200)}", "memory")
 
     def from_procedural():
         for exp in procedural.recent(since=since, limit=per_source):

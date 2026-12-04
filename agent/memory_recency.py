@@ -12,10 +12,11 @@ from typing import Any, Dict, List, Optional
 
 from core import recency as _recency
 from core.learning_recency import describe_time, is_since
+from core.outcome_verification import load_stored_evidence
 
 
 def recent_entries(metadata: List[Dict], since: Any = None,
-                   limit: int = 10) -> List[Dict]:
+                   limit: int = 10, verified_only: bool = False) -> List[Dict]:
     """Newest memory entries from a metadata list (see AgentMemory.recent).
 
     Also usable on the saved ``<index>.meta.json`` alone, without opening
@@ -26,6 +27,7 @@ def recent_entries(metadata: List[Dict], since: Any = None,
     entries = [
         m for m in metadata
         if isinstance(m, dict) and is_since(entry_time(m), since)
+        and (not verified_only or load_stored_evidence(m.get("verification")).reward is not None)
     ]
     entries = _recency.newest_first(entries, entry_time)
     return [
@@ -35,6 +37,8 @@ def recent_entries(metadata: List[Dict], since: Any = None,
             "source_task": m.get("source_task", ""),
             "tags": m.get("tags", []),
             "confidence": m.get("confidence", 1.0),
+            "verification": load_stored_evidence(m.get("verification")).to_dict(),
+            "source_tasks": m.get("source_tasks") or [m.get("source_task", "")],
             "timestamp": entry_time(m) or "",
             "learned": describe_time(entry_time(m)),
         }

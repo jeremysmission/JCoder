@@ -33,6 +33,7 @@ class KnowledgeOpsMixin:
 
     def _memory_search(self, query: str, top_k: int = 5) -> Any:
         from agent.tools import ToolResult
+        from core.outcome_verification import load_stored_evidence
 
         if not self._memory:
             return ToolResult(
@@ -52,9 +53,14 @@ class KnowledgeOpsMixin:
                 when = f", learned {learned}" if learned else ""
                 stale = (" [OLDER: a newer memory of the same task exists]"
                          if r.get("superseded") else "")
+                evidence = load_stored_evidence(r.get("verification"))
+                outcome = ("unverified reference" if evidence.reward is None else
+                           f"host-checked {evidence.verdict}; verifier={evidence.verifier_id}")
+                confidence = r.get("confidence")
+                estimate = "unknown" if confidence is None else str(confidence)
                 lines.append(
                     f"[{i}] (score={r.get('score', 0):.3f}, "
-                    f"confidence={r.get('confidence', 0):.2f}{when}){stale} "
+                    f"stored estimate={estimate}; {outcome}{when}){stale} "
                     f"{r.get('content', '')[:500]}"
                 )
                 if r.get("source_task"):
@@ -94,7 +100,7 @@ class KnowledgeOpsMixin:
             )
             return ToolResult(
                 True,
-                f"Stored in memory (id={getattr(entry, 'id', 'unknown')})",
+                f"Stored as unverified reference (id={getattr(entry, 'id', 'unknown')})",
             )
         except Exception as e:
             return ToolResult(False, "", f"Memory store failed: {e}")

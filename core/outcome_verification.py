@@ -8,6 +8,7 @@ Verifiers should check the actual task artifacts against protected expectations.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import json
 import logging
 from typing import Callable, Literal
 
@@ -57,6 +58,27 @@ OutcomeVerifier = Callable[..., OutcomeEvidence]
 def verified_reward(evidence: object) -> float | None:
     """Ignore untyped dictionaries, mock attributes and model-produced booleans."""
     return evidence.reward if isinstance(evidence, OutcomeEvidence) else None
+
+
+def load_stored_evidence(raw: object) -> OutcomeEvidence:
+    """Decode trusted persistence only; this is not a live verifier boundary.
+
+    Missing/legacy/malformed metadata remains unknown. Callers must never use
+    this decoder to turn model-produced dictionaries into host attestations.
+    Live callbacks and reward consumers continue to require OutcomeEvidence.
+    """
+    if isinstance(raw, OutcomeEvidence):
+        return raw
+    if raw is None:
+        return OutcomeEvidence()
+    try:
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if isinstance(raw, dict):
+            return OutcomeEvidence(**raw)
+    except (TypeError, ValueError):
+        pass
+    return OutcomeEvidence(details="Unusable stored verification")
 
 
 def evaluate_outcome(

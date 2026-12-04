@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core import recency as _recency
 from core.learning_recency import RecencyPolicy, describe_time, is_since
 from core.sqlite_owner import ClosingConnection
-from core.outcome_verification import OutcomeEvidence
+from core.outcome_verification import OutcomeEvidence, load_stored_evidence
 
 SUCCESS = "success"
 FAILURE = "failure"
@@ -549,10 +549,7 @@ class ExperienceStore:
         if outcome not in (SUCCESS, FAILURE):
             outcome = (FAILURE if answer.startswith(_LEGACY_FAILURE_PREFIXES)
                        else SUCCESS)
-        try:
-            evidence = OutcomeEvidence(**json.loads(row[13])) if row[13] else OutcomeEvidence()
-        except (TypeError, ValueError, json.JSONDecodeError):
-            evidence = OutcomeEvidence(details="Unusable stored verification")
+        evidence = load_stored_evidence(row[13])
         if evidence.reward == 0.0:
             outcome = FAILURE
         return Experience(

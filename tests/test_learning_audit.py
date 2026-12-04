@@ -718,7 +718,9 @@ class TestWhatsNewCommand:
         assert result.exit_code == 0, result.output
         assert "New since the last cycle" in result.output
         assert "websocket frames" in result.output
-        assert "proxy must be restarted" in result.output
+        # Rich may wrap this reference after its explicit provenance caption.
+        assert "proxy must be restarted" in " ".join(result.output.split())
+        assert "unverified reference" in result.output
         assert "config parsed" not in result.output
 
         everything = self._run(monkeypatch, tmp_path, ["--since", "60d"])

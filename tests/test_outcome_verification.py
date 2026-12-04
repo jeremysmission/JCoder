@@ -1,7 +1,7 @@
 """Completion, self-confidence, missing evidence and checked failure differ."""
 import pytest
 
-from core.outcome_verification import OutcomeEvidence, evaluate_outcome, verified_reward
+from core.outcome_verification import OutcomeEvidence, evaluate_outcome, load_stored_evidence, verified_reward
 
 
 def test_only_identified_independent_determinate_evidence_has_a_reward():
@@ -40,3 +40,13 @@ def test_malformed_evidence_cannot_implicitly_become_trusted():
         OutcomeEvidence("passed", "test", "false")
     with pytest.raises(TypeError):
         OutcomeEvidence(artifacts="not-a-sequence-of-paths")
+
+
+@pytest.mark.parametrize("verdict,reward", [("passed", 1.0), ("failed", 0.0)])
+def test_stored_decoder_roundtrips_only_recorded_evidence_without_changing_live_boundary(verdict, reward):
+    import json
+    evidence = OutcomeEvidence(verdict, "persisted-host-check", True, "configured scope", ("artifact-hash",))
+    for raw in (evidence, evidence.to_dict(), json.dumps(evidence.to_dict())):
+        assert load_stored_evidence(raw) == evidence
+        assert load_stored_evidence(raw).reward == reward
+    assert verified_reward(evidence.to_dict()) is None

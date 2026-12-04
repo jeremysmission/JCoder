@@ -5,6 +5,12 @@ is correct. By default, ordinary agent runs record an unknown outcome and do not
 reinforce correctness. Reflection scores and retrieval ranks are not correctness
 labels either. Existing unverified records retain their historical data.
 
+Automatic memory persists its typed host evidence through saving, reload, search,
+recent views and tool captions. Manual/model notes remain labeled unverified
+reference. Production verified-only digests exclude unknown memories. Exact text
+with compatible evidence/scope can be deduplicated; cosine similarity alone cannot
+merge a changed number or negation. This may retain more paraphrases.
+
 Python integrations can provide a host `outcome_verifier` returning
 `core.outcome_verification.OutcomeEvidence`. A determinate reward requires a named
 verifier and an explicit independence attestation. This is a caller trust decision,

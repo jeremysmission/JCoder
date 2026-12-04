@@ -6,7 +6,8 @@ Personal RAG for the JCoder agent -- stores and retrieves learned knowledge.
 Non-programmer explanation:
 Every time the agent completes a task, it can store what it learned.
 Later, when it faces a similar task, it searches its own memory for
-relevant past knowledge. This is like an engineer's personal notebook,
+relevant past knowledge. Automatic task results require an identified host
+pass; manual notes remain unverified reference. This is like an engineer's personal notebook,
 except it's searchable by meaning (vectors) and by keywords (FTS5).
 
 Works in two modes:
@@ -42,11 +43,9 @@ from agent.memory_recency import (
     recent_entries,
 )
 from core.learning_recency import RecencyPolicy, describe_time, is_since
+from core.outcome_verification import OutcomeEvidence, load_stored_evidence, verified_reward
 
 log = logging.getLogger(__name__)
-
-_DEDUP_THRESHOLD = 0.95  # cosine similarity above this = duplicate
-
 
 @dataclass
 class MemoryEntry:
@@ -58,6 +57,8 @@ class MemoryEntry:
     confidence: float
     timestamp: str
     tokens_used: int
+    verification: OutcomeEvidence = field(default_factory=OutcomeEvidence)
+    source_tasks: List[str] = field(default_factory=list)
 
 
 class AgentMemory:
@@ -139,57 +140,25 @@ class AgentMemory:
         tags: List[str] = None,
         confidence: float = 1.0,
         tokens_used: int = 0,
+        verification: Optional[OutcomeEvidence] = None,
     ) -> MemoryEntry:
-        """Add a knowledge entry to the memory store."""
+        """Add reference material; optional typed evidence records host check scope."""
         if not content or not content.strip():
             raise ValueError("Cannot ingest empty content")
+        if verification is not None and not isinstance(verification, OutcomeEvidence):
+            raise TypeError("verification must be typed host OutcomeEvidence")
+        evidence = verification or OutcomeEvidence()
 
-        # Deduplication: check cosine similarity against existing entries
-        if self._embedder is not None and self._index.count > 0:
-            query_vec = self._embedder.embed_single(content)
-            hits = self._index.search_vectors(query_vec, k=1)
-            if hits:
-                _, score = hits[0]
-                if score > _DEDUP_THRESHOLD:
-                    idx = hits[0][0]
-                    if not 0 <= idx < len(self._index.metadata):
-                        log.warning(
-                            "[WARN] Ignoring stale duplicate hit idx=%s (metadata=%d)",
-                            idx,
-                            len(self._index.metadata),
-                        )
-                    else:
-                        existing = self._index.metadata[idx]
-                        log.info("[WARN] Skipping duplicate (score=%.3f) of entry %s",
-                                 score, existing.get("id", "?"))
-                        self._confirm(existing)
-                        return MemoryEntry(
-                            id=existing["id"],
-                            content=existing.get("content", ""),
-                            source_task=existing.get("source_task", ""),
-                            tags=existing.get("tags", []),
-                            confidence=existing.get("confidence", 1.0),
-                            timestamp=existing.get("timestamp", ""),
-                            tokens_used=existing.get("tokens_used", 0),
-                        )
-
-        # Keyword-only mode has no vectors to compare, and used to store the
-        # same text again every time the same task was run.  The identical
-        # text is one memory: it is confirmed (its time refreshed) instead.
-        if self._embedder is None:
-            stripped = content.strip()
-            for existing in self._index.metadata:
-                if existing.get("content", "") == stripped:
-                    self._confirm(existing)
-                    return MemoryEntry(
-                        id=existing.get("id", ""),
-                        content=stripped,
-                        source_task=existing.get("source_task", ""),
-                        tags=existing.get("tags", []),
-                        confidence=existing.get("confidence", 1.0),
-                        timestamp=existing.get("timestamp", ""),
-                        tokens_used=existing.get("tokens_used", 0),
-                    )
+        # Cosine similarity cannot establish equivalence: changed numbers or
+        # negations can have almost identical vectors. Confirm only exact text
+        # with the same evidence; a checked task also needs the same scope.
+        stripped = content.strip()
+        for existing in self._index.metadata:
+            stored = load_stored_evidence(existing.get("verification"))
+            same_scope = evidence.reward is None or existing.get("source_task") == source_task
+            if existing.get("content", "") == stripped and stored == evidence and same_scope:
+                self._confirm(existing, source_task)
+                return self._entry_from_metadata(existing)
 
         entry = MemoryEntry(
             id=str(uuid.uuid4()),
@@ -199,6 +168,8 @@ class AgentMemory:
             confidence=confidence,
             timestamp=datetime.now(timezone.utc).isoformat(),
             tokens_used=tokens_used,
+            verification=evidence,
+            source_tasks=[source_task],
         )
 
         meta = asdict(entry)
@@ -221,10 +192,9 @@ class AgentMemory:
     def ingest_task_result(self, task: str, result: AgentResult) -> Optional[MemoryEntry]:
         """Auto-ingest an agent task result into memory.
 
-        Only ingests successful results. Builds content from the task
+        Only ingests host-verified passing results. Builds content from the task
         description, result summary, and key tool steps.
         """
-        from core.outcome_verification import verified_reward
         if verified_reward(getattr(result, "verification", None)) != 1.0:
             return None
         if not result.summary or not result.summary.strip():
@@ -251,10 +221,11 @@ class AgentMemory:
             tags=tags,
             confidence=1.0,
             tokens_used=tokens_used,
+            verification=result.verification,
         )
 
     def search(self, query: str, top_k: int = 5, since: Any = None,
-               now: Optional[float] = None) -> List[Dict]:
+               now: Optional[float] = None, verified_only: bool = False) -> List[Dict]:
         """Search the agent's memory for relevant past knowledge.
 
         Returns list of dicts with keys:
@@ -298,12 +269,17 @@ class AgentMemory:
             stamp = _entry_time(meta)
             if not is_since(stamp, since):
                 continue
+            evidence = load_stored_evidence(meta.get("verification"))
+            if verified_only and evidence.reward is None:
+                continue
             results.append({
                 "id": meta.get("id", ""),
                 "content": meta.get("content", ""),
                 "source_task": meta.get("source_task", ""),
                 "tags": meta.get("tags", []),
                 "confidence": meta.get("confidence", 1.0),
+                "verification": evidence.to_dict(),
+                "source_tasks": meta.get("source_tasks") or [meta.get("source_task", "")],
                 "relevance": score,
                 "score": self.recency.blend(score, stamp, now),
                 "timestamp": stamp or "",
@@ -314,14 +290,15 @@ class AgentMemory:
         results.sort(key=lambda r: r["score"], reverse=True)
         return _newest_first_per_task(results)[:top_k]
 
-    def recent(self, since: Any = None, limit: int = 10) -> List[Dict]:
+    def recent(self, since: Any = None, limit: int = 10,
+               verified_only: bool = False) -> List[Dict]:
         """What was learned (or confirmed) lately, newest first.
 
         ``since`` (epoch seconds or ISO time) keeps only entries from that
         time on -- what is new since the last cycle.  Same keys as
         ``search`` without the scores.
         """
-        return recent_entries(self._index.metadata, since, limit)
+        return recent_entries(self._index.metadata, since, limit, verified_only=verified_only)
 
     def forget(self, entry_id: str) -> bool:
         """Remove a specific memory entry by ID.
@@ -387,6 +364,7 @@ class AgentMemory:
             lines.append(f"**ID:** {m.get('id', '?')}")
             lines.append(f"**Tags:** {', '.join(m.get('tags', []))}")
             lines.append(f"**Confidence:** {m.get('confidence', 1.0)}")
+            lines.append(f"**Outcome:** {self._evidence_caption(load_stored_evidence(m.get('verification')))}")
             lines.append(f"**Timestamp:** {m.get('timestamp', '?')}")
             lines.append(f"**Tokens:** {m.get('tokens_used', 0)}")
             lines.append("")
@@ -412,7 +390,24 @@ class AgentMemory:
 
     # -- Internal helpers --------------------------------------------------
 
-    def _confirm(self, meta: Dict) -> None:
+    @staticmethod
+    def _entry_from_metadata(meta: Dict) -> MemoryEntry:
+        return MemoryEntry(
+            id=meta.get("id", ""), content=meta.get("content", ""),
+            source_task=meta.get("source_task", ""), tags=meta.get("tags", []),
+            confidence=meta.get("confidence", 1.0), timestamp=meta.get("timestamp", ""),
+            tokens_used=meta.get("tokens_used", 0),
+            verification=load_stored_evidence(meta.get("verification")),
+            source_tasks=list(meta.get("source_tasks") or [meta.get("source_task", "")]),
+        )
+
+    @staticmethod
+    def _evidence_caption(evidence: OutcomeEvidence) -> str:
+        if evidence.reward is None:
+            return "unverified reference"
+        return f"host-checked {evidence.verdict} ({evidence.verifier_id})"
+
+    def _confirm(self, meta: Dict, source_task: str = "") -> None:
         """Note that a stored memory was just learned again.
 
         The entry keeps its original ``timestamp``; ``last_confirmed``
@@ -421,6 +416,10 @@ class AgentMemory:
         written down.
         """
         meta["last_confirmed"] = datetime.now(timezone.utc).isoformat()
+        origins = list(meta.get("source_tasks") or [meta.get("source_task", "")])
+        if source_task and source_task not in origins:
+            origins.append(source_task)
+        meta["source_tasks"] = origins
         try:
             self._save()
         except Exception as exc:
@@ -451,6 +450,7 @@ class AgentMemory:
             f"- **ID:** {entry.id}",
             f"- **Tags:** {', '.join(entry.tags)}",
             f"- **Confidence:** {entry.confidence}",
+            f"- **Outcome:** {self._evidence_caption(entry.verification)}",
             f"- **Timestamp:** {entry.timestamp}",
             f"- **Tokens used:** {entry.tokens_used}",
             "",

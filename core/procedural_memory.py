@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 from core import recency as _recency
 from core.learning_recency import RecencyPolicy, is_since
 from core.sqlite_owner import ClosingConnection
-from core.outcome_verification import OutcomeEvidence
+from core.outcome_verification import OutcomeEvidence, load_stored_evidence
 
 
 @dataclass
@@ -39,14 +39,7 @@ class ProceduralExperience:
     def verification(self) -> OutcomeEvidence:
         """Legacy success flags are observations, not independent evidence."""
         raw = self.metadata.get("verification") if isinstance(self.metadata, dict) else None
-        if isinstance(raw, OutcomeEvidence):
-            return raw
-        if isinstance(raw, dict):
-            try:
-                return OutcomeEvidence(**raw)
-            except (TypeError, ValueError):
-                pass
-        return OutcomeEvidence(details="No usable stored host verification")
+        return load_stored_evidence(raw)
 
 
 class ProceduralMemory:
