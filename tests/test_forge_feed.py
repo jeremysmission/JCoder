@@ -148,3 +148,22 @@ def test_lookup_cli_is_json_and_works_outside_checkout(tmp_path):
     bad=subprocess.run([sys.executable,str(script),'Hann','--db',str(db),'--semantic'],
         cwd=tmp_path,capture_output=True,text=True)
     assert bad.returncode!=0 and 'no vector index' in bad.stderr
+
+
+def test_explicit_chunk_only_feed_can_be_imported_for_keyword_search(tmp_path):
+    source=make_export(tmp_path/'export')
+    np.save(source/'vectors.npy',np.empty((0,2),dtype=np.float16))
+    manifest=json.loads((source/'manifest.json').read_text())
+    manifest.update(embedding_status='not_requested',vector_count=0)
+    (source/'manifest.json').write_text(json.dumps(manifest));reseal(source)
+    inspected=inspect_export(source)
+    assert inspected['chunks']==3 and inspected['vector_rows']==0 and inspected['chunk_only']
+    with pytest.raises(ValueError,match='chunk-only export requires'):
+        import_export(source,tmp_path/'indexes','radar')
+    result=import_export(source,tmp_path/'indexes','radar',keyword_only=True)
+    db=tmp_path/'indexes'/(result['library']+'.fts5.db')
+    assert search_references(db,'Hann')['hits'][0]['chunk_id']=='a1'
+    manifest.pop('embedding_status')
+    (source/'manifest.json').write_text(json.dumps(manifest));reseal(source)
+    with pytest.raises(ValueError,match='counts/dimensions'):
+        inspect_export(source)

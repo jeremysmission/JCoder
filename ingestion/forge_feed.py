@@ -95,8 +95,12 @@ def inspect_export(export_dir: str | Path) -> dict:
     vectors = np.load(root / "vectors.npy", mmap_mode="r", allow_pickle=False)
     if vectors.ndim != 2 or vectors.dtype.kind != "f" or vectors.shape[1] < 1:
         raise ValueError("Expected a two-dimensional floating-point vector array")
-    if vectors.shape != (manifest.get("chunk_count"), manifest.get("vector_dim")):
+    chunk_only = manifest.get("embedding_status") == "not_requested"
+    expected_rows = 0 if chunk_only else manifest.get("chunk_count")
+    if vectors.shape != (expected_rows, manifest.get("vector_dim")):
         raise ValueError("Manifest counts/dimensions disagree with stored vectors")
+    if chunk_only and manifest.get("vector_count") != 0:
+        raise ValueError("A chunk-only export must explicitly declare zero vectors")
     seen = set()
     with (root / "chunks.jsonl").open(encoding="utf-8-sig") as stream:
         for number, line in enumerate(stream, 1):
@@ -109,7 +113,7 @@ def inspect_export(export_dir: str | Path) -> dict:
                 raise ValueError(f"Missing source SHA256 at row {number}")
             if not row.get("source_path") or not isinstance(row.get("text"), str) or not row["text"].strip():
                 raise ValueError(f"Missing source path or passage text at row {number}")
-    if len(seen) != len(vectors):
+    if len(seen) != manifest.get("chunk_count") or (not chunk_only and len(seen) != len(vectors)):
         raise ValueError("Chunk rows do not align with vector rows")
     zeros = 0
     for start in range(0, len(vectors), 4096):
@@ -121,6 +125,7 @@ def inspect_export(export_dir: str | Path) -> dict:
     return {"export_dir": str(root), "source_fingerprint": fingerprint,
             "sha256": actual, "seal_sha256": sha256(ready_path),
             "chunks": len(seen), "dimension": int(vectors.shape[1]),
+            "vector_rows": len(vectors), "chunk_only": chunk_only,
             "embedding_model": model, "embedding_revision": manifest.get("embedding_revision", "unrecorded"),
             "zero_vectors": zeros, "publication_scope": ready["scope"],
             "limitation": "A seal establishes this core snapshot, not parser quality or corpus completeness."}
@@ -134,6 +139,8 @@ def import_export(export_dir: str | Path, index_dir: str | Path, name: str,
     if reference_tier not in ("general_reference", "verified_project"):
         raise ValueError("Unknown reference tier")
     report = inspect_export(export_dir)
+    if report["chunk_only"] and not keyword_only:
+        raise ValueError("A chunk-only export requires an explicit keyword-only import")
     if report["zero_vectors"] and not keyword_only:
         raise ValueError("Zero vectors cannot form a semantic index; use an explicit keyword-only import")
     root = Path(report["export_dir"])
@@ -175,7 +182,8 @@ def import_export(export_dir: str | Path, index_dir: str | Path, name: str,
                         "source_aliases": sorted({r["source_path"] for _, r in entries}),
                         "forge_source_fingerprint": report["source_fingerprint"]}}, chunks)
             info = {"embed_model": report["embedding_model"], "embed_dimension": report["dimension"],
-                    "embed_normalized": True, "forge_source_fingerprint": report["source_fingerprint"],
+                    "embed_normalized": not keyword_only, "forge_source_fingerprint": report["source_fingerprint"],
+                    "embedding_status": "not_requested" if report["chunk_only"] else "provided",
                     "reference_tier": reference_tier, "embed_model_revision": report["embedding_revision"]}
             if "nomic-embed-text" in report["embedding_model"]:
                 info["embed_query_prefix"] = "search_query: "

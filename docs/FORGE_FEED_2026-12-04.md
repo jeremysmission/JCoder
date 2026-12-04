@@ -82,3 +82,11 @@ paths with drive letters removed; they are identifiers and may require the
 source catalog/root mapping to locate the actual file. Missing page ranges
 remain unknown (zero), not verified citations. A small in-sample demonstration
 is not a held-out retrieval accuracy benchmark or a model training result.
+
+
+Explicit producer chunk-only mode is also supported: the manifest declares
+`embedding_status: not_requested`, `vector_count: 0`, and an empty two-dimensional
+`vectors.npy`. Its chunk count still describes all text rows. Import requires
+`--keyword-only`; an empty vector array without this producer declaration is
+rejected as a mismatched export. This preserves CPU-only preparation without
+silently publishing an unusable semantic index.
