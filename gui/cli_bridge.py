@@ -332,7 +332,13 @@ def _is_blank(value: Any) -> bool:
 
 
 def _is_missing_default(value: Any) -> bool:
-    return value is None or value.__class__.__name__ == "_Missing"
+    # Click 8.5 keeps an omitted flag's default as UNSET until invocation.
+    # Treating that truthy sentinel as a bool turns unchecked GUI flags on.
+    return (
+        value is None
+        or value.__class__.__name__ == "_Missing"
+        or value is getattr(click.core, "UNSET", object())
+    )
 
 
 def _label_for_name(name: str) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import click
 from click.testing import CliRunner
 
 from cli.commands import cli
@@ -11,6 +12,22 @@ from gui.cli_bridge import build_command_argv, discover_gui_schema
 
 def _command(schema, *path: str):
     return schema.command_for_path(path)
+
+
+@pytest.mark.parametrize("chosen,expected", [(None, []), (False, []), (True, ["--fts5-only"])])
+def test_lazy_unset_flag_stays_off_unless_selected(chosen, expected) -> None:
+    """A fresh Click install must not silently enable sparse-only ingestion."""
+    unset = getattr(click.core, "UNSET", None)
+    if unset is None:
+        pytest.skip("This Click version has no lazy default sentinel")
+    option = click.Option(["--fts5-only"], is_flag=True)
+    option.default = unset
+    root = click.Group(commands={"ingest": click.Command("ingest", params=[option])})
+    schema = discover_gui_schema(root)
+    command = _command(schema, "ingest")
+    assert command.params[0].default is None
+    values = {} if chosen is None else {"fts5_only": chosen}
+    assert build_command_argv(schema.root_params, {}, command, values, strict=True) == ["ingest", *expected]
 
 
 def test_discover_gui_schema_captures_root_and_nested_commands() -> None:
