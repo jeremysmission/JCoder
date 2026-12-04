@@ -43,6 +43,8 @@ log = logging.getLogger(__name__)
 
 import ast as _ast
 
+from core.sqlite_owner import ClosingConnection
+
 # Python's built-in ast module handles Python files without dependencies.
 # tree-sitter can be added later for JS/TS/Rust/Go support.
 _HAS_AST = True
@@ -57,7 +59,7 @@ class ASTGraph:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        return sqlite3.connect(str(self.db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -109,8 +111,10 @@ class ASTGraph:
 
         # Extract top-level definitions
         for node in _ast.walk(tree):
-            if isinstance(node, _ast.FunctionDef):
-                node_id = f"fn:{rel_path}:{node.name}"
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                # The line number keeps same-named functions in one file
+                # (A.close / B.close) from overwriting each other.
+                node_id = f"fn:{rel_path}:{node.name}:{node.lineno}"
                 sig = self._ast_signature(node)
                 doc = _ast.get_docstring(node) or ""
                 nodes.append((
@@ -174,8 +178,10 @@ class ASTGraph:
         total = 0
         root = Path(directory)
         for py_file in root.rglob("*.py"):
+            # Only components below the requested root decide skipping;
+            # "..", "." or a dot-directory in the root itself must not.
             if any(p.startswith(".") or p in {"__pycache__", ".venv", "venv"}
-                   for p in py_file.parts):
+                   for p in py_file.relative_to(root).parts):
                 continue
             count = self.index_file(str(py_file))
             total += count
@@ -240,11 +246,17 @@ class ASTGraph:
                     break
                 next_frontier: Set[str] = set()
                 for fp in frontier:
-                    # Find all edges pointing TO nodes in this file
+                    # Find all edges pointing TO nodes in this file.
+                    # Call/inherit targets are stored by name
+                    # ("fn:*:<name>", "cls:*:<name>"), never as node ids,
+                    # so they are matched on the defined names.
                     rows = conn.execute("""
                         SELECT DISTINCT n2.file_path
-                        FROM edges e
-                        JOIN nodes n1 ON n1.node_id = e.target_id
+                        FROM nodes n1
+                        JOIN edges e
+                          ON e.edge_type IN ('calls', 'inherits')
+                         AND e.target_id IN ('fn:*:' || n1.name,
+                                             'cls:*:' || n1.name)
                         JOIN nodes n2 ON n2.node_id = e.source_id
                         WHERE n1.file_path = ? AND n2.file_path != ?
                     """, (fp, fp)).fetchall()

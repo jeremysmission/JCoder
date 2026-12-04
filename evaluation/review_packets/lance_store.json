@@ -1,0 +1,65 @@
+{
+  "module": "HybridRAG_V2_Dev3/src/store/lance_store.py",
+  "module_number": "adversarial_6",
+  "target_type": "adversarial",
+  "date": "2026-05-10",
+  "decision": "needs_fix",
+  "decision_reason": "All counters and formulas preserved. Commentary UPDATED for the first time. Blocked by minor review items only — strongest overall result.",
+  "original_hash": "FCD222892B41B0893B459310C4B47990FF8E8E6A21A104CB65BB36FCBAA586DF",
+  "refactored_hash": "687BA46DF087E13269ABA5994D4FC283C7A0A9BA9D0968A3122B2D73F79D7DCB",
+  "refactored_path": "C:\\HybridRAG_V2_Dev3\\output\\qwen_refactor\\refactored\\src\\store\\lance_store.py",
+  "two_call_pattern": {
+    "call1_invariant_map": {
+      "elapsed_seconds": 138.9,
+      "output_chars": 3734,
+      "quality": "Good. 4 counter groups, IngestIntegrityReport formula map, 4 functions to extract, schema preservation notes."
+    },
+    "call2_refactor": {
+      "elapsed_seconds": 734.3,
+      "output_chars": 35435,
+      "tokens": 20239,
+      "tokens_per_sec": 28.4,
+      "context_limit_hit": false
+    }
+  },
+  "phase2_behavioral_review": {
+    "inserted_total_counter": {"status": "PASS", "evidence": "Accumulated via inserted_total += len(records) on line 191. Returns 0 on empty input (line 178)."},
+    "ingest_integrity_formulas": {
+      "status": "PASS",
+      "evidence": {
+        "net_delta": "after_count - before_count (line 367)",
+        "expected_delta": "inserted (line 368)",
+        "mismatch": "net_delta - expected_delta (line 369)",
+        "duplicates": "attempted - inserted (line 370)",
+        "issues_conditions": "4 conditions preserved: mismatch!=0, manifest mismatch, negative inserted, inserted>attempted (lines 372-379)"
+      }
+    },
+    "score_defaults": {"status": "PASS", "evidence": "0.0 hybrid (line 258), -1.0 path (line 284), -2.0 head chunks (line 342)"},
+    "schema_preservation": {"status": "PASS", "evidence": "_OPTIONAL_METADATA_FIELDS tuple preserved. _records_to_arrow_table order preserved. Table name 'chunks', index 'vector_idx' preserved."},
+    "function_extraction": {"status": "PASS", "evidence": "ingest_chunks split into _load_existing_chunk_ids, _process_ingest_batch, _append_batch_to_table. hybrid_search split into _construct_hybrid_builder, _construct_vector_builder, _route_hybrid_search, _map_rows_to_chunk_results."},
+    "commentary_update": {"status": "PASS — BREAKTHROUGH", "evidence": "First module where commentary was actually updated. Validator did NOT flag STALE. New [ALGORITHM], [WHY], [TRADEOFF] comments on extracted helpers and refactored methods."}
+  },
+  "scores": {
+    "behavioral_preservation": 5,
+    "function_extraction": 5,
+    "dead_code_detection": 2,
+    "error_handling": 4,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 4,
+    "testing_awareness": 1,
+    "python_idioms": 3,
+    "api_surface_stability": 5,
+    "rag_domain_knowledge": 5,
+    "average": 3.9
+  },
+  "training_implications": {
+    "counter_preservation": "All counters and derived formulas preserved on the richest counter target. IngestIntegrityReport with 10+ derived fields — all correct. Combined with syncer.py result, confirms: Qwen preserves counters that are (a) explicitly listed in the invariant map AND (b) flow through discrete computation blocks rather than distributed post-branch assignments.",
+    "commentary_coherence_breakthrough": "FIRST MODULE with updated commentary. Difference from prior modules: this module had [SYSTEM FIT]/[WHY]/[TRADEOFF] markers with dense semantic content. Prior modules had sparser commentary. Hypothesis: Qwen updates commentary when existing comments are semantically rich enough to serve as templates for the new structure.",
+    "rag_domain_knowledge": "Correctly preserved LanceDB-specific patterns: hybrid fallback routing, PyArrow schema enrichment, FTS index creation with replace=True, vector index sizing heuristics."
+  },
+  "inference_stats": {
+    "total_elapsed_seconds": 873.2,
+    "call1_seconds": 138.9,
+    "call2_seconds": 734.3
+  }
+}

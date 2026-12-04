@@ -41,6 +41,8 @@ def sprint(ctx, topic, devils_advocate, verify_claims, max_papers):
     if mock:
         runtime = MockLLM()
     else:
+        from core.config import ensure_provider
+        ensure_provider(config)
         runtime = Runtime(
             config.llm,
             _ms_to_seconds(config.policies.timeout_generate_ms),
@@ -115,6 +117,8 @@ def verify(ctx, claim):
     if mock:
         runtime = MockLLM()
     else:
+        from core.config import ensure_provider
+        ensure_provider(config)
         runtime = Runtime(
             config.llm,
             _ms_to_seconds(config.policies.timeout_generate_ms),

@@ -1,11 +1,23 @@
 # JCoder Configuration
 # Storage paths and retrieval settings.
-# Model definitions live in models.yaml; ports in ports.yaml.
+# The chat model is chosen in providers.yaml; embedder/reranker definitions
+# live in models.yaml and their ports in ports.yaml.
+#
+# core/config.py reads these sections: retrieval, chunking, storage,
+# network, harvester, research, evolver.  The other sections are marked
+# "not read" below: they document intent but changing them does nothing.
 
 retrieval:
   top_k: 50
   rerank_top_n: 10
   rrf_k: 60
+  # Context building: how retrieved passages are prepared for the model.
+  context_builder: true     # false = plain top N in rank order
+  mmr_lambda: 0.7           # variety vs rank when choosing passages; 1.0 = rank only
+  neighbor_window: 1        # widen each hit with this many passages before/after; 0 = off
+  max_passage_chars: 3600   # ceiling for one widened passage
+  context_order: "edges"    # best passages at the start and end of the context; or "rank"
+  local_rerank: false       # cross-encoder rerank on the CPU (FlashRank) for libraries
 
 chunking:
   max_chars: 4000
@@ -13,6 +25,8 @@ chunking:
 
 # HybridRAG-compatible chunking for shared index production.
 # Use this profile when building indexes that must be queryable by HybridRAG3.
+# NOT READ by any code: the document chunker's values are arguments of
+# ingestion/chunker.py and ingestion/corpus_pipeline.py.
 chunking_hybridrag:
   max_chars: 1200
   overlap: 200
@@ -20,8 +34,11 @@ chunking_hybridrag:
   heading_search_lookback: 2000
   max_heading_len: 160
 
-# GPU assignment for embedding. Pin to CUDA:1 to avoid contention
-# with HybridRAG3 on CUDA:0 during concurrent indexing.
+# GPU assignment for embedding.
+# NOT READ by any code.  The embedder's device is chosen by the environment
+# variable JCODER_EMBED_DEVICE (cuda:N, cuda, cpu or http; see
+# core/embedding_engine.py); unset, it prefers cuda:1 when that card has
+# free memory.
 gpu:
   embedding_device: "cuda:1"
 
@@ -29,6 +46,7 @@ storage:
   data_dir: "data"
   index_dir: "data/indexes"
 
+# NOT READ by any code.  Request timeouts are timeouts_ms in policies.yaml.
 server:
   timeout_seconds: 120
 
@@ -71,6 +89,9 @@ research:
   output_dir: "_research"
 
 # Storage rotation caps -- prevents unbounded SQLite growth.
+# NOT READ by any code: each store carries the same cap as a class constant
+# (MAX_ROWS in core/telemetry.py, MAX_ENTRIES in core/persistent_memory.py
+# and core/procedural_memory.py, MAX_EXPERIENCES in core/experience_replay.py).
 storage_limits:
   telemetry_max_rows: 100000
   memory_max_entries: 50000

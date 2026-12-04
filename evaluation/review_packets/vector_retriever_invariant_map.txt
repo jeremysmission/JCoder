@@ -1,0 +1,102 @@
+### I. Counters, Limits, and Accumulators
+
+**1. NAME: top_k / fetch_k / candidate_pool**
+- INITIALIZED: `top_k` defaults to 10 in `__init__`. `fetch_k` is computed in `search` as `max(k, candidate_pool or k)`.
+- INCREMENTED/MODIFIED: Static per query execution. Not incremented.
+- FINALIZED: Used as slice boundaries (`[:fetch_k]`) for deterministic hits and passed as `limit` to store queries.
+- OUTPUT DEPENDENCY: Caps the maximum number of `ChunkResult` objects returned. Directly controls downstream context window size and latency budget.
+- EARLY RETURN RISK: If `query.strip()` is empty, `search` returns `[]` immediately, bypassing limit logic. If both deterministic paths yield empty lists, `search` returns raw `results` without slicing to `fetch_k`, risking over-fetch if the store returns more than requested.
+
+**2. NAME: per_group_limit**
+- INITIALIZED: Computed in `_metadata_field_hits` and `_metadata_path_hits` as `min(max(fetch_k, 8), 16)`.
+- INCREMENTED/MODIFIED: Static per call.
+- FINALIZED: Passed as `limit` to metadata/path store queries. Also referenced in loop termination condition `len(merged) >= fetch_k`.
+- OUTPUT DEPENDENCY: Controls per-filter-group retrieval depth, preventing runaway I/O on broad intents while guaranteeing a minimum of 8 results per group.
+- EARLY RETURN RISK: None. Loop breaks early if `fetch_k` is reached, but the limit itself remains stable.
+
+**3. NAME: seen / seen_sources (Deduplication Trackers)**
+- INITIALIZED: Empty sets in `search`, `_metadata_field_hits`, `_metadata_path_hits`, `_dedupe_filter_groups`, and `_path_hint_groups`.
+- INCREMENTED/MODIFIED: `.add()` called during iteration over chunk IDs, source paths, filter dictionaries, or path term tuples.
+- FINALIZED: Evaluated in `if cid in seen:` or `if source_path in seen_sources:` guards to skip duplicates.
+- OUTPUT DEPENDENCY: Guarantees unique `chunk_id` or `source_path` in final output. Prevents context window bloat from overlapping retrieval strategies.
+- EARLY RETURN RISK: Safe. Sets are strictly local to their scope. Early returns discard them without side effects or state leakage.
+
+---
+
+### II. Ranking Signals and Derived Metrics
+
+**4. NAME: Priority 11-Tuple Ranking Signal**
+- INITIALIZED: Computed per `ChunkResult` inside the `priority` closure in `_prioritize_path_hits`.
+- INCREMENTED/MODIFIED: Not modified. Deterministically derived from path string and extracted query entities.
+- FINALIZED: Used as the `key` argument for `sorted(hits, key=priority, reverse=True)`.
+- OUTPUT DEPENDENCY: Dictates the exact ordering of deterministic hits before merging. Higher tuple values rank first.
+- EARLY RETURN RISK: If `hits` is empty, returns immediately. No ranking applied.
+
+**5. NAME: Priority Tuple Components (Binary Scoring Signals)**
+- INITIALIZED: Computed via `int(bool(...))` or `int(any(...))` inside the priority closure. Components: `exact_cdrl`, `preferred_corpus`, `reference_penalty`, `archive_penalty`, `exact_po`, `exact_contract`, `exact_site`, `exact_system`, `exact_time`, `exact_topic`, `preferred_logistics`.
+- INCREMENTED/MODIFIED: Static per result.
+- FINALIZED: Form the lexicographic sort key. Tuple order defines weight hierarchy.
+- OUTPUT DEPENDENCY: Exact matches for CDRL, PO, contract, site, system, time, and topic rank highest. Reference/archive paths are penalized. Logistics queries receive boosted logistics corpus scores.
+- EARLY RETURN RISK: None.
+
+**6. NAME: _path_group_priority Tuple**
+- INITIALIZED: `(len(group), sum(len(term) for term in group))` per path hint group.
+- INCREMENTED/MODIFIED: Static.
+- FINALIZED: Sort key for `groups` in `_metadata_path_hits` when `breadth_query` is False.
+- OUTPUT DEPENDENCY: Ensures longer, more specific path combinations are queried first, improving precision and reducing store load.
+- EARLY RETURN RISK: None.
+
+---
+
+### III. Output Fields and Intermediate Results
+
+**7. NAME: results / typed_hits / path_hits / merged**
+- INITIALIZED: `results` from `store.hybrid_search`. `typed_hits` from `_metadata_field_hits`. `path_hits` from `_metadata_path_hits`. `merged` as empty list.
+- INCREMENTED/MODIFIED: `merged` appended during dedup loop. Others are immutable after assignment.
+- FINALIZED: `merged` returned. If deterministic hits empty, `results` returned directly.
+- OUTPUT DEPENDENCY: Final ranked list of chunks. Order: typed_hits -> path_hits -> results.
+- EARLY RETURN RISK: Empty query returns `[]`. No deterministic hits returns raw `results` (unsliced, unmerged).
+
+---
+
+### IV. Control Flags and Routing Signals
+
+**8. NAME: allow_tail_fallback / breadth_query**
+- INITIALIZED: Boolean flags in `_metadata_path_hits`.
+- INCREMENTED/MODIFIED: Static per query.
+- FINALIZED: Passed to store / controls sorting & limits.
+- OUTPUT DEPENDENCY: `allow_tail_fallback` relaxes path matching. `breadth_query` disables priority sorting and lowers per-group limits to 3.
+- EARLY RETURN RISK: None.
+
+---
+
+### V. Public Method Signatures & Return Schemas
+
+- `__init__(self, store: LanceStore, embedder, top_k: int=10, candidate_pool: int | None=None, nprobes: int | None=None, refine_factor: int | None=None) -> None`
+  Initializes store bindings, embedding pipeline, ANN search parameters, and environment variable fallbacks. No return value.
+- `search(self, query: str, top_k: int | None=None, candidate_pool: int | None=None) -> list[ChunkResult]`
+  Orchestrates multi-strategy retrieval. Returns a deduplicated, prioritized list of `ChunkResult` objects. Empty list on invalid input or complete retrieval failure.
+
+---
+
+### VI. Merge, Deduplication, and Ordering Guarantees
+
+- **Chunk-Level Deduplication**: `search` maintains a `seen` set of `chunk_id` strings. Iteration order is strictly `[*typed_hits, *path_hits, *results]`. First occurrence wins. Guarantees deterministic hits always precede vector hits in the final output.
+- **Source-Level Deduplication**: `_metadata_field_hits` and `_metadata_path_hits` maintain `seen_sources` sets keyed on `source_path`. Prevents duplicate directory fetches across filter groups.
+- **Filter Group Deduplication**: `_dedupe_filter_groups` normalizes dictionaries by stripping empty/None values, converting lists to tuples, sorting key-value pairs, and hashing as tuples. Guarantees identical filter permutations are queried only once.
+- **Path Hint Deduplication**: `_path_hint_groups` cleans term lists, removes empty strings, and hashes as tuples. Guarantees unique path traversal combinations.
+- **Ordering Guarantee**: Deterministic hits are sorted by the 11-tuple priority function before merging. Path groups are sorted by specificity unless a breadth query is detected. Vector results retain store-native ordering. Final output preserves deterministic-first ordering.
+
+---
+
+### VII. Fallback Behaviors and Degradation Paths
+
+- **Empty/Whitespace Query**: Returns `[]` immediately. No embedding or store calls occur.
+- **Missing Metadata Store**: `_metadata_field_hits` checks `getattr(self.store, 'metadata_store', None)`. Returns `[]` if absent, gracefully degrading to vector-only retrieval.
+- **No Filter/Path Groups**: Both `_metadata_field_hits` and `_metadata_path_hits` return `[]` if group extraction yields empty lists. System falls back to pure ANN results.
+- **Deterministic Path Failure**: If both `typed_hits` and `path_hits` are empty, `search` returns raw `results` directly. This bypasses `fetch_k` slicing and deduplication, representing a controlled degradation to baseline vector search.
+- **Path Matching Strictness**: `_should_allow_path_tail_fallback` enables partial path matches when exact entities are missing or query intent is broad. Disables fallback when strong deterministic signals (PO, contract, exact CDRL, site+temporal) are present.
+- **Environment Variable Parsing**: `_env_int` fails silently on malformed, empty, or non-positive values, returning `None`. Store defaults are used, preventing initialization crashes during config drift.
+- **CDRL Extraction Fallback**: If strict `cdrl A###` regex fails but `cdrl` token exists, falls back to bare `A###` pattern matching. Reduces false negatives for malformed user input.
+- **A027 Subtype Expansion**: If specific security subtypes are not detected but aggregate intent is identified, expands to all known A027 subtypes. Broadens recall at the cost of precision for ambiguous security queries.
+- **Site Extraction Fallback**: `_extract_site_hint` uses capitalized word regex filtered against stopwords when known sites are not matched. Enables routing for unlisted locations with acceptable false-positive risk.

@@ -3,7 +3,11 @@ click>=8.1.0
 rich>=13.0.0
 pyyaml>=6.0
 numpy>=1.24.0
-faiss-gpu>=1.7.4
+# FAISS: faiss-cpu is the default.  It is the build that has Windows wheels
+# and the one `jcoder doctor` checks for; retrieval works with it everywhere.
+# On Linux with CUDA you can replace it with a GPU build (faiss-gpu-cu12, or
+# the conda package) -- install exactly one FAISS package, never both.
+faiss-cpu>=1.7.4
 tree-sitter>=0.22.0
 tree-sitter-python>=0.23.0
 tree-sitter-javascript>=0.23.0
@@ -20,3 +24,10 @@ tree-sitter-kotlin>=0.23.0
 pyzstd>=0.16.0
 py7zr>=0.22.0
 langdetect>=1.0.9
+# Legacy binary Office files (.xls / .ppt parsers in ingestion/).
+olefile>=0.46
+# Document libraries (PDF, Word, PowerPoint): python main.py library add
+pymupdf>=1.24.0
+python-docx>=1.1.0
+python-pptx>=0.6.23
+xlrd>=2.0.1

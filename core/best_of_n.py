@@ -22,7 +22,9 @@ picking the best with cheap verification outperforms generating
 from __future__ import annotations
 
 import ast
+import importlib.util
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
@@ -62,9 +64,14 @@ class BestOfNResult:
 
 def _check_syntax(code: str) -> bool:
     """Check if Python code has valid syntax."""
-    # Extract code blocks from markdown-style output
-    blocks = re.findall(r"```(?:python)?\s*\n(.*?)\n```", code, re.DOTALL)
-    if not blocks:
+    # Extract code blocks from markdown-style output.  Every fence is matched
+    # with its language tag so that only Python (or untagged) blocks are
+    # parsed, and the prose between two blocks is never mistaken for one.
+    fences = re.findall(r"```([\w+-]*)[ \t]*\r?\n(.*?)```", code, re.DOTALL)
+    if fences:
+        blocks = [body for lang, body in fences
+                  if lang.lower() in ("", "python", "py", "python3")]
+    else:
         # Try the whole text as code
         blocks = [code]
 
@@ -78,7 +85,14 @@ def _check_syntax(code: str) -> bool:
 
 def _score_imports(code: str) -> float:
     """Score based on import cleanliness (no obviously broken imports)."""
-    imports = re.findall(r"(?:from|import)\s+([a-zA-Z_][\w.]*)", code)
+    # Only real import statements: anchored at line start, and the module is
+    # what follows "from"/"import" (not the names imported out of it).
+    imports = [
+        a or b for a, b in re.findall(
+            r"^[ \t]*(?:from[ \t]+([a-zA-Z_][\w.]*)[ \t]+import\b"
+            r"|import[ \t]+([a-zA-Z_][\w.]*))",
+            code, re.MULTILINE)
+    ]
     if not imports:
         return 1.0  # no imports = no import problems
 
@@ -95,9 +109,20 @@ def _score_imports(code: str) -> float:
     resolved = 0
     for imp in imports:
         root = imp.split(".")[0]
-        if root in stdlib or root in ("core", "cli", "ingestion", "research"):
+        if (root in stdlib or root in ("core", "cli", "ingestion", "research")
+                or _module_resolves(root)):
             resolved += 1
     return resolved / len(imports) if imports else 1.0
+
+
+def _module_resolves(root: str) -> bool:
+    """True if a top-level module is stdlib or installed (never imports it)."""
+    if root in getattr(sys, "stdlib_module_names", ()):
+        return True
+    try:
+        return importlib.util.find_spec(root) is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
 
 
 def _score_structure(code: str) -> float:
@@ -187,8 +212,10 @@ class BestOfNGenerator:
         use_self_certainty: bool = False,
     ):
         self.runtime = runtime
+        # n=0 (e.g. from config) left no candidate to select: IndexError.
+        n = max(1, int(n))
         self.n = n
-        self.temperatures = temperature_spread[:n]
+        self.temperatures = temperature_spread[:n] or (0.3,)
         # Pad with last temperature if needed
         while len(self.temperatures) < n:
             self.temperatures = (*self.temperatures, self.temperatures[-1])
@@ -206,28 +233,36 @@ class BestOfNGenerator:
         """
         t0 = time.time()
         candidates: List[Candidate] = []
+        last_error: Optional[Exception] = None
 
         for i in range(self.n):
             t_gen = time.time()
             gen_result: Optional[GenerationResult] = None
-            if self.use_self_certainty and hasattr(self.runtime, "generate_with_logprobs"):
-                maybe_result = self.runtime.generate_with_logprobs(
-                    question,
-                    context_chunks,
-                    system_prompt=system_prompt,
-                    temperature=self.temperatures[i],
-                )
-                if isinstance(maybe_result, GenerationResult):
-                    gen_result = maybe_result
-                    text = maybe_result.text
+            try:
+                if self.use_self_certainty and hasattr(self.runtime, "generate_with_logprobs"):
+                    maybe_result = self.runtime.generate_with_logprobs(
+                        question,
+                        context_chunks,
+                        system_prompt=system_prompt,
+                        temperature=self.temperatures[i],
+                    )
+                    if isinstance(maybe_result, GenerationResult):
+                        gen_result = maybe_result
+                        text = maybe_result.text
+                    else:
+                        text = maybe_result
                 else:
-                    text = str(maybe_result)
-            else:
-                text = self.runtime.generate(
-                    question, context_chunks,
-                    system_prompt=system_prompt,
-                    temperature=self.temperatures[i],
-                )
+                    text = self.runtime.generate(
+                        question, context_chunks,
+                        system_prompt=system_prompt,
+                        temperature=self.temperatures[i],
+                    )
+            except Exception as exc:
+                # One failed call must not throw away the candidates that
+                # did come back; with none at all the error is raised below.
+                last_error = exc
+                continue
+            text = "" if text is None else str(text)
             gen_ms = (time.time() - t_gen) * 1000
 
             cand = Candidate(
@@ -240,6 +275,12 @@ class BestOfNGenerator:
                     else 0.0
                 ),
             )
+
+            if not text.strip():
+                # An empty reply parses as valid Python and has no bad
+                # imports: it scored 0.5 and beat a real prose answer.
+                candidates.append(cand)
+                continue
 
             # Run verifications
             cand.syntax_valid = _check_syntax(text)
@@ -267,13 +308,16 @@ class BestOfNGenerator:
 
             candidates.append(cand)
 
+        if not candidates:
+            raise last_error or RuntimeError("no candidate was generated")
+
         # Select best
         candidates.sort(key=lambda c: c.combined_score, reverse=True)
         best = candidates[0]
 
         return BestOfNResult(
             answer=best.text,
-            candidates_generated=self.n,
+            candidates_generated=len(candidates),
             selected_index=best.index,
             selected_score=best.combined_score,
             all_scores=[c.combined_score for c in candidates],

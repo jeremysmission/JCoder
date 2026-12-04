@@ -271,11 +271,13 @@ def build_recovery_manifest(
 
 
 def main():
+    # Defaults derive from this checkout (JCoder = this repo, Side Hustle next to it).
+    this_repo = Path(__file__).resolve().parents[1]
     side_hustle = Path(os.environ.get(
         "SIDE_HUSTLE_ROOT",
-        "C:/Users/jerem/Side Hustle RAG Business",
+        str(this_repo.parent / "Side Hustle RAG Business"),
     ))
-    jcoder = Path(os.environ.get("JCODER_ROOT", "C:/Users/jerem/JCoder"))
+    jcoder = Path(os.environ.get("JCODER_ROOT", str(this_repo)))
 
     output = Path(sys.argv[1]) if len(sys.argv) > 1 else jcoder / "data" / "recovery_manifest.json"
 

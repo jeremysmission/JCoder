@@ -1,0 +1,203 @@
+[
+  {
+    "question_id": "exec_stdlib_001",
+    "category": "stdlib_code",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.56
+  },
+  {
+    "question_id": "exec_stdlib_002",
+    "category": "stdlib_code",
+    "keyword_score": 0.98,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.53
+  },
+  {
+    "question_id": "exec_stdlib_003",
+    "category": "stdlib_code",
+    "keyword_score": 0.9,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.54
+  },
+  {
+    "question_id": "exec_stdlib_004",
+    "category": "stdlib_code",
+    "keyword_score": 0.9556,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.53
+  },
+  {
+    "question_id": "exec_stdlib_005",
+    "category": "stdlib_code",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.54
+  },
+  {
+    "question_id": "exec_data_001",
+    "category": "data_transform",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.53
+  },
+  {
+    "question_id": "exec_data_002",
+    "category": "data_transform",
+    "keyword_score": 0.95,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.57
+  },
+  {
+    "question_id": "exec_data_003",
+    "category": "data_transform",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.54
+  },
+  {
+    "question_id": "exec_data_004",
+    "category": "data_transform",
+    "keyword_score": 0.98,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.52
+  },
+  {
+    "question_id": "exec_data_005",
+    "category": "data_transform",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.54
+  },
+  {
+    "question_id": "exec_error_001",
+    "category": "error_handling",
+    "keyword_score": 0.9778,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.53
+  },
+  {
+    "question_id": "exec_error_002",
+    "category": "error_handling",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 4.17
+  },
+  {
+    "question_id": "exec_error_003",
+    "category": "error_handling",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.75
+  },
+  {
+    "question_id": "exec_error_004",
+    "category": "error_handling",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.79
+  },
+  {
+    "question_id": "exec_error_005",
+    "category": "error_handling",
+    "keyword_score": 0.5333,
+    "exec_status": "syntax_error",
+    "exec_score": 0.0,
+    "error_class": "syntax",
+    "blocks_found": 4,
+    "error_detail": "SyntaxError line 28: unterminated string literal (detected at line 28)"
+  },
+  {
+    "question_id": "exec_crossrepo_001",
+    "category": "cross_repo_debug",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.66
+  },
+  {
+    "question_id": "exec_crossrepo_002",
+    "category": "cross_repo_debug",
+    "keyword_score": 0.96,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.59
+  },
+  {
+    "question_id": "exec_crossrepo_003",
+    "category": "cross_repo_debug",
+    "keyword_score": 0.98,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.67
+  },
+  {
+    "question_id": "exec_crossrepo_004",
+    "category": "cross_repo_debug",
+    "keyword_score": 1.0,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.55
+  },
+  {
+    "question_id": "exec_crossrepo_005",
+    "category": "cross_repo_debug",
+    "keyword_score": 1.0,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "runtime_error",
+    "blocks_found": 1,
+    "elapsed_s": 0.53,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp3z_10ye2.py\", line 244, in <module>\n    main()\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp3z_10ye2.py\", line 226, in main\n    results = engine.search(query)\n              ^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\jerem\\App"
+  }
+]

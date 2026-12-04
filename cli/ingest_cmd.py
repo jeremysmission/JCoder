@@ -40,12 +40,21 @@ def _make_pipeline(fts5_only: bool, batch_size: int, config,
             f"{index_name}_dedup.json") if index_name else ""
         dedup = MinHashDedup(threshold=dedup_threshold, persist_path=persist_path)
 
+    # JCODER_INGEST_REDACT=1 removes emails, keys, tokens and high-entropy
+    # secrets from text before it is indexed.  Off by default because the
+    # entropy rule also catches hashes and test fixtures in source code.
+    pii_scanner = None
+    if os.environ.get("JCODER_INGEST_REDACT", "").strip().lower() in ("1", "true", "yes", "on"):
+        from ingestion.pii_scanner import PIIScanner
+        pii_scanner = PIIScanner(redact=True)
+        console.print("  Secret redaction is on (JCODER_INGEST_REDACT)")
+
     return CorpusPipeline(
         embedding_engine=embedder, storage_config=config.storage,
         chunker=Chunker(max_chars=config.chunking.max_chars),
         batch_size=batch_size, dimension=config.embedder.dimension or 768,
         progress_callback=lambda total, msg: console.print(f"  {msg}"),
-        dedup=dedup,
+        dedup=dedup, pii_scanner=pii_scanner,
     ), dedup
 
 
@@ -164,9 +173,11 @@ def codesearchnet(ctx, source_dir, index_name, languages, max_files, resume,
 @click.option("--batch-size", default=64)
 @click.option("--dedup/--no-dedup", default=True, help="Enable near-duplicate detection")
 @click.option("--dedup-threshold", default=0.8, help="Jaccard similarity threshold")
+@click.option("--resume/--rebuild", "resume", default=True,
+              help="Continue the existing index (default) or build it from scratch")
 @click.pass_context
 def docs(ctx, source_dir, index_name, max_files, fts5_only, batch_size,
-         dedup, dedup_threshold):
+         dedup, dedup_threshold, resume):
     """Ingest documentation markdown files."""
     config = ctx.obj["config"]
     mode = "FTS5-only" if fts5_only else "hybrid (FAISS + FTS5)"
@@ -181,7 +192,7 @@ def docs(ctx, source_dir, index_name, max_files, fts5_only, batch_size,
     with console.status("Ingesting documentation files..."):
         stats = pipeline.ingest_markdown_docs(
             source_dir, index_name=index_name,
-            max_files=max_files, resume=True,
+            max_files=max_files, resume=resume,
         )
     _print_stats(stats, dedup=dedup_obj)
 
@@ -195,9 +206,11 @@ def docs(ctx, source_dir, index_name, max_files, fts5_only, batch_size,
 @click.option("--batch-size", default=64)
 @click.option("--dedup/--no-dedup", default=True, help="Enable near-duplicate detection")
 @click.option("--dedup-threshold", default=0.8, help="Jaccard similarity threshold")
+@click.option("--resume/--rebuild", "resume", default=True,
+              help="Continue the existing index (default) or build it from scratch")
 @click.pass_context
 def code(ctx, source_dir, index_name, languages, max_files, fts5_only, batch_size,
-         dedup, dedup_threshold):
+         dedup, dedup_threshold, resume):
     """Ingest raw source code files with AST chunking."""
     config = ctx.obj["config"]
     lang_list = _parse_languages(languages)
@@ -215,7 +228,7 @@ def code(ctx, source_dir, index_name, languages, max_files, fts5_only, batch_siz
         stats = pipeline.ingest_code_files(
             source_dir, index_name=index_name,
             languages=lang_list,
-            max_files=max_files, resume=True,
+            max_files=max_files, resume=resume,
         )
     _print_stats(stats, dedup=dedup_obj)
 
@@ -236,17 +249,16 @@ def status(ctx):
         table.add_column("Name", style="bold")
         table.add_column("Type")
         table.add_column("Size", justify="right")
-        seen: set = set()
+        # Group files by exact index name.  A prefix glob (`stack_c*`)
+        # also matched stack_cpp and stack_csharp, so the shorter name's row
+        # summed its neighbours and could be mislabelled "hybrid".
+        files_by_index: dict = {}
         for entry in sorted(index_dir.iterdir()):
-            stem = entry.stem.split(".")[0]
-            if stem in seen:
-                continue
-            seen.add(stem)
-            size_bytes = sum(
-                f.stat().st_size for f in index_dir.glob(f"{stem}*") if f.is_file()
-            )
-            files = [f.suffix for f in index_dir.glob(f"{stem}*") if f.is_file()]
-            idx_type = "hybrid" if ".faiss" in str(files) else "FTS5"
+            if entry.is_file():
+                files_by_index.setdefault(entry.name.split(".")[0], []).append(entry)
+        for stem, members in files_by_index.items():
+            size_bytes = sum(f.stat().st_size for f in members)
+            idx_type = "hybrid" if any(f.suffix == ".faiss" for f in members) else "FTS5"
             table.add_row(stem, idx_type, f"{size_bytes / (1024 * 1024):.1f} MB")
         console.print(table)
     else:

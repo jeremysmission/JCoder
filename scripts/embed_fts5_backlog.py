@@ -11,13 +11,39 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _ROOT)
 
 from core.config import ModelConfig, StorageConfig
 
-INDEX_DIR = "data/indexes"
+# Repo-relative by default (not cwd-relative); same override as build_faiss_from_fts5.
+INDEX_DIR = os.environ.get("JCODER_INDEX_DIR", os.path.join(_ROOT, "data", "indexes"))
+EMBED_MODEL = os.environ.get("JCODER_EMBED_MODEL", "nomic-embed-text")
 MIN_CHUNK_CHARS = 50
 BATCH_SIZE = 512
+
+
+def embed_texts(texts, embedder, index, name, batch_size=BATCH_SIZE):
+    """Embed every text into ``index``; returns the metadata list, or None.
+
+    None means a batch failed.  The caller must then NOT save the index: a
+    partial .faiss on disk looks complete to every later run (this script
+    only processes databases without one), so the missing vectors were
+    never retried and row numbers no longer matched the FTS5 table.
+    """
+    metadata = []
+    for batch_start in range(0, len(texts), batch_size):
+        batch_end = min(batch_start + batch_size, len(texts))
+        batch_texts = texts[batch_start:batch_end]
+        try:
+            vectors = embedder.embed(batch_texts)
+            index.add(vectors)
+        except Exception as e:
+            print(f"  [ERROR] {batch_start}-{batch_end}: {e}", flush=True)
+            return None
+        for t in batch_texts:
+            metadata.append({"content": t, "source": name})
+    return metadata
 
 
 def get_fts5_texts(db_path):
@@ -85,7 +111,7 @@ def main():
 
     # Initialize embedder
     os.environ.setdefault("JCODER_EMBED_DEVICE", "cuda:1")
-    embed_config = ModelConfig(name="nomic-embed-text-v2-moe", dimension=768)
+    embed_config = ModelConfig(name=EMBED_MODEL, dimension=768)
 
     from core.embedding_engine import EmbeddingEngine
     embedder = EmbeddingEngine(config=embed_config)
@@ -93,6 +119,7 @@ def main():
 
     import faiss
 
+    failed = []
     for name, size_mb in missing:
         db_path = os.path.join(INDEX_DIR, f"{name}.fts5.db")
         faiss_path = os.path.join(INDEX_DIR, f"{name}.faiss")
@@ -110,22 +137,15 @@ def main():
               flush=True)
 
         index = faiss.IndexFlatIP(768)
-        metadata = []
-        embedded = 0
         t0 = time.time()
 
-        for batch_start in range(0, len(texts), BATCH_SIZE):
-            batch_end = min(batch_start + BATCH_SIZE, len(texts))
-            batch_texts = texts[batch_start:batch_end]
-
-            try:
-                vectors = embedder.embed(batch_texts)
-                index.add(vectors)
-                for t in batch_texts:
-                    metadata.append({"content": t, "source": name})
-                embedded += len(batch_texts)
-            except Exception as e:
-                print(f"  [ERROR] {batch_start}-{batch_end}: {e}", flush=True)
+        metadata = embed_texts(texts, embedder, index, name)
+        if metadata is None:
+            print(f"  [FAIL] {name}: embedding failed; index NOT saved "
+                  f"(it will be retried on the next run)", flush=True)
+            failed.append(name)
+            continue
+        embedded = len(metadata)
 
         elapsed = time.time() - t0
         rate = embedded / elapsed if elapsed > 0 else 0
@@ -141,8 +161,12 @@ def main():
               flush=True)
 
     embedder.close()
+    if failed:
+        print(f"\nDone with {len(failed)} failure(s): {', '.join(failed)}", flush=True)
+        return 1
     print(f"\nAll done!", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

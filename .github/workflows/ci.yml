@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master]
 
+# The workflow only reads the repository; it needs no write token.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest

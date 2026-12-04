@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -126,12 +127,74 @@ def _load_agent_yaml() -> dict:
         return {}
 
 
-def _check_ollama(cr: _CheckResult) -> List[str]:
-    """Check Ollama server. Returns list of pulled model names."""
+def _check_model_server(cr: _CheckResult):
+    """Check the active model provider (config/providers.yaml).
+
+    Returns the probe result when a provider is in use, or None when the
+    legacy agent.yaml configuration was chosen (the Ollama checks then
+    apply).  Only the server's model list is read; nothing is generated.
+    """
+    try:
+        from core.providers import (
+            LEGACY, ProbeResult, ProviderDetached, ProviderError, probe,
+            select_provider,
+        )
+        try:
+            selected = select_provider()
+        except ProviderDetached:
+            detail = ("detached: JCoder will not contact a model server "
+                      "(python main.py attach to connect)")
+            cr.ok("Model server", detail)
+            cr.print_live("OK", "Model server", detail)
+            return ProbeResult(ok=False, detached=True)
+        except ProviderError as exc:
+            cr.fail("Model server", str(exc))
+            cr.print_live("FAIL", "Model server", str(exc))
+            return None
+        if selected is None:
+            cr.print_live("OK", "Model provider",
+                          f"{LEGACY} (agent.yaml / models.yaml)")
+            return None
+        result = probe()
+    except Exception as exc:  # the doctor must never crash on a check
+        cr.warn("Model server", f"provider check failed: {exc}")
+        cr.print_live("WARN", "Model server", f"provider check failed: {exc}")
+        return None
+
+    if result.ok:
+        p = result.provider
+        ctx = f"{p.context_window} tokens" if p.context_window else "unknown"
+        detail = (f"{p.name}: {p.kind} @ {p.base_url}, model={p.model or '?'}, "
+                  f"context={ctx}, {result.latency_ms:.0f} ms")
+        cr.ok("Model server", detail)
+        cr.print_live("OK", "Model server", detail)
+        if p.model and result.models and p.model not in result.models:
+            msg = (f"'{p.model}' is not in the server's list "
+                   f"({', '.join(result.models[:5])})")
+            cr.fail("Model served", msg)
+            cr.print_live("FAIL", "Model served", msg)
+        return result
+    if selected.name == "auto":
+        msg = ("no model server is running (start Strata and load a model, "
+               "or see `jcoder provider list`)")
+        cr.fail("Model server", msg)
+        cr.print_live("FAIL", "Model server", msg)
+        return result
+    cr.fail("Model server", f"{selected.name}: {result.error}")
+    cr.print_live("FAIL", "Model server", f"{selected.name}: {result.error}")
+    return result
+
+
+def _check_ollama(cr: _CheckResult, required: bool = True) -> List[str]:
+    """Check Ollama server. Returns list of pulled model names.
+
+    ``required`` False (another provider serves the LLM) turns an
+    unreachable Ollama into a note instead of a failure.
+    """
     pulled_models: List[str] = []
     try:
         import httpx
-        resp = httpx.get("http://localhost:11434/api/tags", timeout=3)
+        resp = httpx.get("http://127.0.0.1:11434/api/tags", timeout=3)
         if resp.status_code == 200:
             data = resp.json()
             models = data.get("models", [])
@@ -148,8 +211,12 @@ def _check_ollama(cr: _CheckResult) -> List[str]:
         cr.warn("Ollama server", "httpx not installed, cannot probe")
         cr.print_live("WARN", "Ollama server", "httpx not installed, cannot probe")
     except Exception:
-        cr.fail("Ollama server", "not reachable at localhost:11434")
-        cr.print_live("FAIL", "Ollama server", "not reachable at localhost:11434")
+        if required:
+            cr.fail("Ollama server", "not reachable at localhost:11434")
+            cr.print_live("FAIL", "Ollama server", "not reachable at localhost:11434")
+        else:
+            cr.print_live("OK", "Ollama server",
+                          "not running (not needed by the active provider)")
     return pulled_models
 
 
@@ -253,8 +320,8 @@ def _check_gpu(cr: _CheckResult) -> None:
             cr.print_live("OK", f"GPU {i}", detail)
         pynvml.nvmlShutdown()
     except ImportError:
-        cr.warn("GPU/VRAM", "pynvml not installed (pip install pynvml)")
-        cr.print_live("WARN", "GPU/VRAM", "pynvml not installed (pip install pynvml)")
+        cr.warn("GPU/VRAM", "pynvml not installed (pip install nvidia-ml-py)")
+        cr.print_live("WARN", "GPU/VRAM", "pynvml not installed (pip install nvidia-ml-py)")
     except Exception as exc:
         cr.warn("GPU/VRAM", f"pynvml error: {exc}")
         cr.print_live("WARN", "GPU/VRAM", f"pynvml error: {exc}")
@@ -325,21 +392,56 @@ def _check_fts5_indexes(cr: _CheckResult) -> None:
 
 
 def _check_hybrid_pipeline(cr: _CheckResult) -> None:
-    """Verify the hybrid search pipeline can load and search."""
+    """Embed one string, without putting a model on a GPU.
+
+    This check used to build the embedding engine exactly as retrieval does,
+    which loads the embedding model onto a GPU: a health check that took
+    VRAM from whatever model was already running there.  It now embeds on
+    CPU (which still proves the model is cached and loadable) or through the
+    embedding server, and only *reports* which GPU retrieval would pick.
+    """
+    import os
+
+    previous = os.environ.get("JCODER_EMBED_DEVICE")
+    forced = (previous or "").strip().lower()
     try:
         from core.config import load_config
         from core.embedding_engine import EmbeddingEngine
 
-        cfg = load_config()
+        cfg = load_config(resolve_provider=False)
+        if forced not in ("http", "server", "none", "cpu"):
+            os.environ["JCODER_EMBED_DEVICE"] = "cpu"
         engine = EmbeddingEngine(cfg.embedder, timeout=10)
-        vec = engine.embed_single("test query")
-        engine.close()
+        try:
+            vec = engine.embed_single("test query")
+            if engine._use_direct_cuda:
+                tier = "in-process GPU"
+            elif engine._use_onnx_cpu:
+                tier = "in-process CPU"
+            else:
+                tier = f"server {engine.endpoint}"
+        finally:
+            engine.close()
         dim = vec.shape[0]
-        cr.ok("Hybrid pipeline", f"embed OK (dim={dim}), model={cfg.embedder.name}")
-        cr.print_live("OK", "Hybrid pipeline", f"embed OK (dim={dim})")
+        detail = f"embed OK via {tier} (dim={dim}), model={cfg.embedder.name}"
+        try:
+            free = EmbeddingEngine._free_vram_mb()
+        except Exception:
+            free = {}
+        if free and forced in ("", "cuda") :
+            shown = ", ".join(f"GPU {i}: {mb} MB free" for i, mb in sorted(free.items()))
+            detail += f"; retrieval uses a GPU with enough free memory ({shown})"
+        cr.ok("Hybrid pipeline", detail)
+        cr.print_live("OK", "Hybrid pipeline", detail)
     except Exception as e:
-        cr.warn("Hybrid pipeline", f"embed failed: {e}")
-        cr.print_live("WARN", "Hybrid pipeline", str(e))
+        message = str(e).strip().splitlines()[0][:400] if str(e).strip() else type(e).__name__
+        cr.warn("Hybrid pipeline", f"embed failed: {message}")
+        cr.print_live("WARN", "Hybrid pipeline", message)
+    finally:
+        if previous is None:
+            os.environ.pop("JCODER_EMBED_DEVICE", None)
+        else:
+            os.environ["JCODER_EMBED_DEVICE"] = previous
 
 
 def _check_agent_package(cr: _CheckResult) -> None:
@@ -364,9 +466,37 @@ def _check_agent_package(cr: _CheckResult) -> None:
 
 # -- CLI commands -------------------------------------------------------------
 
-@click.group("doctor")
-def doctor_cmd():
-    """Environment health checks for JCoder."""
+@click.group("doctor", invoke_without_command=True)
+@click.pass_context
+def doctor_cmd(ctx):
+    """Environment health checks for JCoder (default: check)."""
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(check)
+
+
+@doctor_cmd.command("services")
+@click.pass_context
+def services(ctx):
+    """Check the LLM / embedder / reranker endpoints, GPUs and tree-sitter."""
+    from cli.doctor import run_doctor
+    from core.config import ensure_provider
+    root = ctx.find_root().obj or {}
+    config = root.get("config")
+    if config is None:
+        from core.config import load_config
+        config = load_config(resolve_provider=False)
+    from core.providers import ProviderDetached, ProviderError
+    try:
+        config = ensure_provider(config)
+    except ProviderDetached:
+        # The other checks (GPU, embedder, disk) are still worth running.
+        run_doctor(config, llm_note="detached (python main.py attach to connect)",
+                   llm_ok=True)
+        return
+    except ProviderError as exc:
+        run_doctor(config, llm_note=str(exc))
+        return
+    run_doctor(config)
 
 
 @doctor_cmd.command("check")
@@ -385,11 +515,27 @@ def check():
     console.print("\n[bold underline]3. Config files[/bold underline]")
     _check_configs(cr)
 
-    console.print("\n[bold underline]4. Ollama server[/bold underline]")
-    pulled = _check_ollama(cr)
+    console.print("\n[bold underline]4. Model server[/bold underline]")
+    served = _check_model_server(cr)
+    # Ollama is looked at only when it is the server in use: as the chosen
+    # provider, or through the legacy agent.yaml settings (served is None).
+    provider_ok = bool(served and served.ok)
+    detached = bool(served and getattr(served, "detached", False))
+    uses_ollama = served is None or bool(
+        served.provider and served.provider.kind == "ollama")
+    pulled = _check_ollama(cr, required=True) if uses_ollama else []
 
     console.print("\n[bold underline]5. Required models[/bold underline]")
-    _check_required_models(cr, pulled)
+    if detached:
+        cr.print_live("OK", "Required models", "not checked while detached")
+    elif uses_ollama:
+        _check_required_models(cr, pulled)
+    elif provider_ok:
+        cr.print_live("OK", "Required models",
+                      "LLM is served by the active provider (checked above)")
+    else:
+        cr.print_live("WARN", "Required models",
+                      "not checked: no model server is running")
 
     console.print("\n[bold underline]6. Data directories[/bold underline]")
     _check_data_dirs(cr)
@@ -411,9 +557,15 @@ def check():
 
     console.print("\n[bold underline]12. FlashRank reranker[/bold underline]")
     try:
-        from core.fusion import HAS_FLASHRANK
+        from core.fusion import HAS_FLASHRANK, flashrank_model_location
         if HAS_FLASHRANK:
-            cr.ok("FlashRank reranker", "available (TinyBERT-L-2)")
+            model_name, cache_dir = flashrank_model_location()
+            if model_name:
+                cr.ok("FlashRank reranker", f"{model_name} in {os.path.abspath(cache_dir)}")
+            else:
+                cr.warn("FlashRank reranker",
+                        f"installed, but no model under {os.path.abspath(cache_dir)}; "
+                        "results keep their fused order (set JCODER_FLASHRANK_CACHE)")
         else:
             cr.warn("FlashRank reranker", "not installed (pip install flashrank)")
     except Exception as e:

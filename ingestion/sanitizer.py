@@ -194,6 +194,9 @@ class SanitizationPipeline(ArchiveProcessorMixin, CodeCommentMixin):
             self._write_entry(entry, "unknown", "generic", fp.stem, run_dir, stats)
             return
 
+        # No handler for this type: record it instead of dropping it silently.
+        stats.skipped_files.append(f"{fp} [unsupported_type]")
+
     def _process_stackexchange_posts(self, fp: Path, run_dir: Path, stats: SanitizationStats) -> None:
         questions: Dict[int, Dict[str, object]] = {}
         answers: Dict[int, List[Dict[str, object]]] = {}

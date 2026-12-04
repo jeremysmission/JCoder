@@ -7,7 +7,7 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -27,7 +27,14 @@ def _utc_now_slug() -> str:
 
 
 def _to_relative_path(path: str | Path) -> str:
-    return Path(path).as_posix().lstrip("/")
+    rel = Path(path).as_posix().lstrip("/")
+    # The result is joined onto the cache root: a drive-qualified path would
+    # replace the root entirely and ".." would climb out of it.
+    if PureWindowsPath(rel).drive or ".." in PurePosixPath(rel).parts:
+        raise ValueError(
+            f"unsafe download path (must stay inside the cache root): {path}"
+        )
+    return rel
 
 
 def _sha256_file(path: Path) -> str:
@@ -247,6 +254,7 @@ class DownloadManager:
         resumed_from = temp_path.stat().st_size if temp_path.exists() else 0
         delay = self.retry_delay_s
         last_error = ""
+        attempt = 0
 
         for attempt in range(1, self.max_retries + 2):
             current_resume = temp_path.stat().st_size if temp_path.exists() else 0
@@ -277,7 +285,7 @@ class DownloadManager:
                             temp_path.unlink()
                             continue
                         final_path = self._staging.promote(temp_path, dest_rel)
-                        return DownloadResult(
+                        result = DownloadResult(
                             url=url,
                             path=final_path,
                             ok=True,
@@ -287,6 +295,18 @@ class DownloadManager:
                             bytes_written=final_path.stat().st_size,
                             sha256=sha416,
                         )
+                        self._ledger.record(
+                            self._run_id,
+                            dest_rel,
+                            url,
+                            "success",
+                            attempts=attempt,
+                            resumed_from=current_resume,
+                            bytes_written=result.bytes_written,
+                            sha256=sha416,
+                            expected_sha256=expected_sha256,
+                        )
+                        return result
 
                     response.raise_for_status()
                     mode = "ab" if current_resume > 0 and response.status_code == 206 else "wb"
@@ -311,17 +331,20 @@ class DownloadManager:
                                     print(f"       {progress_label}: {written / 1e6:.1f} MB", flush=True)
                                 next_report += progress_every_bytes
 
-                    final_path = self._staging.promote(temp_path, dest_rel)
-                    sha256 = _sha256_file(final_path)
+                    # Verify before promoting: promote() replaces whatever is
+                    # already at the final path, so a corrupt download must
+                    # never get that far.
+                    sha256 = _sha256_file(temp_path)
                     if expected_sha256 and sha256.lower() != expected_sha256.lower():
                         self._staging.quarantine_file(
-                            final_path,
+                            temp_path,
                             dest_rel,
                             reason=f"sha256 mismatch: expected {expected_sha256}, got {sha256}",
                         )
                         raise ValueError(
                             f"sha256 mismatch for {dest_rel}: expected {expected_sha256}, got {sha256}"
                         )
+                    final_path = self._staging.promote(temp_path, dest_rel)
 
                     result = DownloadResult(
                         url=url,
@@ -357,13 +380,16 @@ class DownloadManager:
                     time.sleep(delay)
                     delay *= 2
                     continue
+                # Not retryable (404, sha256 mismatch, ...) or out of
+                # retries: stop instead of looping again without a delay.
+                break
 
         result = DownloadResult(
             url=url,
             path=final_path,
             ok=False,
             status="failed",
-            attempts=self.max_retries + 1,
+            attempts=attempt,
             resumed_from=resumed_from,
             bytes_written=temp_path.stat().st_size if temp_path.exists() else 0,
             error=last_error,

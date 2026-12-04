@@ -1,0 +1,82 @@
+[
+  {
+    "question_id": "wp_edge_001",
+    "category": "edge_case_handling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 36.6,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_edge_002",
+    "category": "edge_case_handling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 18.7,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_torch_001",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 16.4,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_torch_002",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 15.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_qlora_001",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 28.3,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_rl_001",
+    "category": "ai_ml_knowledge",
+    "passed": false,
+    "reason": "C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpglpq7d38.py:12: UserWarning: To copy construct from a tensor, it is recommended to use sourceTensor.detach().clone() or sourceTensor.detach().clone().requires_grad",
+    "gen_time": 9.8,
+    "exit_code": 1
+  },
+  {
+    "question_id": "wp_async_001",
+    "category": "async_patterns",
+    "passed": true,
+    "reason": "",
+    "gen_time": 12.1,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_parse_001",
+    "category": "complex_parsing",
+    "passed": true,
+    "reason": "",
+    "gen_time": 27.9,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_distill_001",
+    "category": "ai_ml_knowledge",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp5o1t8cdb.py\", line 45, in <module>\n    assert len(result) == 2\n           ^^^^^^^^^^^^^^^^\nAssertionError\n",
+    "gen_time": 12.1,
+    "exit_code": 1
+  },
+  {
+    "question_id": "wp_rag_001",
+    "category": "rag_implementation",
+    "passed": true,
+    "reason": "",
+    "gen_time": 10.7,
+    "exit_code": 0
+  }
+]

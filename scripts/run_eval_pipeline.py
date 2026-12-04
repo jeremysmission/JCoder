@@ -1,30 +1,38 @@
 """Run eval through the FULL JCoder pipeline (retrieval + generation).
 
 Unlike run_eval_api.py (direct API call) and run_eval_local.py (direct
-Ollama call), this script instantiates the real JCoder stack:
+model-server call), this script instantiates the real JCoder stack:
 
   query -> Runtime.generate(question, retrieved_context) -> score
 
 Supports three modes:
   --backend openai   : GPT-4o or any OpenAI-compatible API
-  --backend ollama   : Local Ollama (phi4:14b, etc.)
+  --backend local    : The active model server (config/providers.yaml,
+                       attach state; Strata first).  "ollama" is the old
+                       name of this choice and still accepted; Ollama itself
+                       is used only with --provider ollama / legacy,
+                       --endpoint, or JCODER_OLLAMA_OPENAI_URL.
   --backend agent    : Full Agent loop with tool use
 
 Usage:
     # GPT-4o through JCoder Runtime (generation pipeline only)
     python scripts/run_eval_pipeline.py --backend openai --model gpt-4o --max 10
 
-    # Phi-4 14B through JCoder Runtime
-    python scripts/run_eval_pipeline.py --backend ollama --model phi4:14b --max 10
+    # The active model server through JCoder Runtime
+    python scripts/run_eval_pipeline.py --backend local --max 10
 
     # Full Agent loop with GPT-4o
     python scripts/run_eval_pipeline.py --backend agent --model gpt-4o --max 5
 
     # With RAG retrieval from FTS5 indexes
-    python scripts/run_eval_pipeline.py --backend ollama --model phi4:14b --rag --max 10
+    python scripts/run_eval_pipeline.py --backend local --rag --max 10
 
     # Test cascade routing with multiple models
     python scripts/run_eval_pipeline.py --backend openai --model gpt-4o --cascade --max 10
+
+    # Any OpenAI-compatible local server with a bearer key
+    python scripts/run_eval_pipeline.py --provider strata --max 10
+    python scripts/run_eval_pipeline.py --endpoint http://127.0.0.1:8080/v1 --model my-model --api-key-env MY_SERVER_KEY
 """
 from __future__ import annotations
 
@@ -35,6 +43,7 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import urlparse
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
@@ -43,6 +52,8 @@ if sys.platform == "win32":
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
+from core.http_factory import is_loopback_url
+from core.llm_text import strip_reasoning
 from evaluation.agent_eval_runner import AgentEvalRunner, EvalResult
 
 try:
@@ -56,27 +67,68 @@ except ImportError:
 # Pipeline builders
 # ---------------------------------------------------------------------------
 
-def _build_runtime(endpoint: str, model: str, api_key: str, timeout: float):
+# Used when a question is sent WITHOUT retrieved context.  Runtime's default
+# prompt says "using ONLY the provided context", which makes a no-RAG run
+# measure refusals instead of the model.
+NO_RAG_SYSTEM_PROMPT = (
+    "You are a coding assistant. Answer the user's question clearly and "
+    "concisely from your own knowledge. Include code examples in markdown "
+    "code blocks when appropriate, with the relevant imports."
+)
+
+ERROR_PREFIXES = ("[ERROR", "[TIMEOUT")
+MAX_CONSECUTIVE_ERRORS = 3
+
+
+def is_error_answer(answer) -> bool:
+    """True for a placeholder answer written when the model call failed."""
+    return isinstance(answer, str) and answer.startswith(ERROR_PREFIXES)
+
+
+def load_completed(results_path: Path) -> dict:
+    """Previously scored rows by question id; failed rows are left out so they re-run."""
+    completed: dict[str, dict] = {}
+    if results_path.exists():
+        with open(results_path, "r", encoding="utf-8") as f:
+            for r in json.load(f):
+                if not is_error_answer(r.get("answer")):
+                    completed[r["question_id"]] = r
+    return completed
+
+
+def estimate_tokens(question: str, chunk_texts: list, answer: str) -> int:
+    """~4 chars/token estimate for paths that do not report usage (Runtime, cascade)."""
+    return (len(question or "") + sum(len(c) for c in chunk_texts or [])
+            + len(answer or "")) // 4
+
+
+def _make_gate(endpoint: str):
+    """Loopback endpoints stay localhost-only; any other host is allowlisted by name."""
+    from core.network_gate import NetworkGate
+
+    if is_loopback_url(endpoint):
+        return NetworkGate(mode="localhost")
+    host = urlparse(endpoint).hostname or ""
+    return NetworkGate(mode="allowlist", allowlist=[host])
+
+
+def _build_runtime(endpoint: str, model: str, api_key: str, timeout: float,
+                   temperature: float = 0.1):
     """Build a JCoder Runtime pointing at the given endpoint."""
     from core.config import ModelConfig
-    from core.network_gate import NetworkGate
     from core.runtime import Runtime
 
     config = ModelConfig(name=model, endpoint=endpoint)
-    # Allow API endpoints; local stays localhost
-    if "api.openai.com" in endpoint or "openrouter" in endpoint:
-        gate = NetworkGate(mode="allowlist", allowlist=[endpoint.split("//")[1].split("/")[0]])
-    else:
-        gate = NetworkGate(mode="localhost")
-
-    return Runtime(config, timeout=timeout, gate=gate, api_key=api_key)
+    return Runtime(config, timeout=timeout, gate=_make_gate(endpoint),
+                   temperature=temperature, api_key=api_key)
 
 
 def _build_rag_retriever(data_dir: str, top_k: int = 5):
     """Build a federated FTS5 retriever for RAG context."""
     try:
         from agent.config_loader import load_agent_config, _build_federated, _discover_fts5_indexes
-        config = load_agent_config()
+        # Index paths only: no provider is resolved for retrieval.
+        config = load_agent_config(resolve_provider=False)
         if data_dir:
             config.federated_data_dir = data_dir
         fed = _build_federated(config, embedding_engine=None)
@@ -138,14 +190,10 @@ def _build_agent(endpoint: str, model: str, api_key: str, timeout: float):
 def _build_cascade(endpoint: str, model: str, api_key: str, timeout: float):
     """Build a ModelCascade with the given model as the primary level."""
     from core.config import ModelConfig
-    from core.network_gate import NetworkGate
     from core.cascade import ModelCascade, CascadeLevel, estimate_answer_confidence
 
-    config = ModelConfig(name=model, endpoint=endpoint)
-    if "api.openai.com" in endpoint or "openrouter" in endpoint:
-        gate = NetworkGate(mode="allowlist", allowlist=[endpoint.split("//")[1].split("/")[0]])
-    else:
-        gate = NetworkGate(mode="localhost")
+    config = ModelConfig(name=model, endpoint=endpoint, api_key=api_key)
+    gate = _make_gate(endpoint)
 
     levels = [
         CascadeLevel(name="primary", model_config=config,
@@ -176,30 +224,70 @@ def _estimate_cost(model: str, tokens: int) -> float:
 
 
 def _is_local(model: str) -> bool:
-    """Detect local models that don't have API cost."""
+    """Legacy name-based guess; kept for callers. main() decides by endpoint."""
     return any(m in model.lower() for m in ("phi4", "phi-4", "qwen", "llama", "mistral", "devstral"))
+
+
+def endpoint_is_local(endpoint: str) -> bool:
+    """A model served from this machine has no API cost and needs no cloud key.
+
+    Decided by where the endpoint points, not by what the model is called:
+    "qwen" served by a cloud API costs money, and a local model whose name
+    is not on a list must not be refused for lack of OPENAI_API_KEY.
+    """
+    return is_loopback_url(endpoint)
+
+
+def resolve_api_key(local: bool, api_key_env: str = "", environ=None) -> str:
+    """Bearer key for the endpoint.
+
+    ``--api-key-env`` names the variable explicitly.  Without it a cloud
+    endpoint uses OPENAI_API_KEY (as before) and a local endpoint uses
+    JCODER_API_KEY -- the OpenAI key is never sent to a local server.
+    """
+    env = os.environ if environ is None else environ
+    if api_key_env:
+        return env.get(api_key_env, "")
+    return env.get("JCODER_API_KEY", "") if local else env.get("OPENAI_API_KEY", "")
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-def main():
+# --backend local with an explicit provider "legacy" (the old Ollama address).
+LEGACY_OLLAMA_OPENAI_URL = "http://localhost:11434/v1"
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Run eval through the full JCoder pipeline")
     parser.add_argument("--backend", default="openai",
-                        choices=["openai", "ollama", "agent"],
-                        help="Backend type")
-    parser.add_argument("--model", default="gpt-4o", help="Model name")
+                        choices=["openai", "local", "ollama", "agent"],
+                        help="openai: a cloud OpenAI-compatible API; local: the active "
+                             "model server (ollama = old name for local); agent: the "
+                             "full agent loop")
+    parser.add_argument("--model", default=None,
+                        help="Model name (default: the provider's model, else gpt-4o)")
     parser.add_argument("--endpoint", default="",
                         help="API endpoint (auto-detected from backend)")
+    parser.add_argument("--provider", default="",
+                        help="Provider profile from config/providers.yaml; supplies "
+                             "endpoint, model and key (overrides --endpoint)")
+    parser.add_argument("--active-provider", action="store_true",
+                        help="Use the active provider (config/providers.yaml, "
+                             "JCODER_PROVIDER, attach state) for any --backend. "
+                             "Implied by --backend local without --endpoint.")
+    parser.add_argument("--api-key-env", default="",
+                        help="Env var holding the bearer key (default: OPENAI_API_KEY for "
+                             "cloud endpoints, JCODER_API_KEY for local ones)")
     parser.add_argument("--eval-set",
                         default=str(_ROOT / "evaluation" / "agent_eval_set_200.json"))
     parser.add_argument("--output-dir", default="", help="Output dir")
     parser.add_argument("--max", type=int, default=0, help="Max questions")
     parser.add_argument("--category", action="append", help="Filter by category")
     parser.add_argument("--temperature", type=float, default=0.1)
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=float, default=1800.0)
     parser.add_argument("--rag", action="store_true",
                         help="Include RAG context from FTS5 indexes")
     parser.add_argument("--rag-dir", default="", help="FTS5 index directory")
@@ -209,21 +297,55 @@ def main():
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--budget", type=float, default=5.0,
                         help="Max spend in USD (0=unlimited, ignored for local)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.backend == "local":
+        args.backend = "ollama"  # one code path; the old name is in result paths
+
+    provider_key = ""
+    # The local backend without an endpoint means "the model server JCoder is
+    # attached to", never a hardcoded localhost:11434.  The old URL is used
+    # only when it is named: --endpoint, JCODER_OLLAMA_OPENAI_URL, or an
+    # explicit provider "legacy".  No server running is a ProviderError.
+    ollama_env = os.environ.get("JCODER_OLLAMA_OPENAI_URL", "").strip()
+    implied = args.backend == "ollama" and not args.endpoint and not ollama_env
+    if args.provider or args.active_provider or implied:
+        # Resolved here, never at import: this probes local ports.
+        from core.providers import resolve_provider
+        from scripts.provider_cli import provider_failure_exit
+        try:
+            provider = resolve_provider(args.provider or None, resolve_model=True)
+        except Exception as e:
+            # ProviderError (detached, unusable profile, missing key): the
+            # message as it is, exit 2.  Never a fallback server.
+            provider_failure_exit(e, args.provider)
+        # provider is None only for an explicit "legacy": the endpoint
+        # defaults below apply (the old Ollama address for the local backend).
+        if provider is not None:
+            if provider.kind == "anthropic":
+                print(f"[FAIL] Provider {provider.name!r} speaks the Anthropic protocol; "
+                      f"this script needs an OpenAI-compatible endpoint")
+                sys.exit(1)
+            args.endpoint = provider.chat_base_url
+            args.model = args.model or provider.model
+            provider_key = provider.api_key
+            print(f"[OK] Provider {provider.name}: {args.endpoint} (model={args.model})")
+    args.model = args.model or "gpt-4o"
 
     # Endpoint defaults
     if not args.endpoint:
         if args.backend == "ollama":
-            args.endpoint = "http://localhost:11434/v1"
+            args.endpoint = ollama_env or LEGACY_OLLAMA_OPENAI_URL
         elif args.backend == "openai":
             args.endpoint = "https://api.openai.com/v1"
         elif args.backend == "agent":
             args.endpoint = "https://api.openai.com/v1"
 
-    # API key
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    if not _is_local(args.model) and not api_key:
-        print("[FAIL] OPENAI_API_KEY not set (required for cloud models)")
+    # API key: required for anything that is not on this machine
+    is_local = endpoint_is_local(args.endpoint)
+    api_key = provider_key or resolve_api_key(is_local, args.api_key_env)
+    if not is_local and not api_key:
+        key_name = args.api_key_env or "OPENAI_API_KEY"
+        print(f"[FAIL] {key_name} not set (required for the non-local endpoint {args.endpoint})")
         sys.exit(1)
 
     # Output dir
@@ -237,8 +359,6 @@ def main():
         args.output_dir = f"evaluation/results_{mode}_{model_slug}"
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    is_local = _is_local(args.model)
 
     # --- Build pipeline components ---
     print(f"[OK] Backend: {args.backend}")
@@ -260,14 +380,16 @@ def main():
         print(f"[OK] Cascade ready ({len(cascade.levels)} levels)")
     else:
         print("[OK] Building Runtime...")
-        runtime = _build_runtime(args.endpoint, args.model, api_key, args.timeout)
+        runtime = _build_runtime(args.endpoint, args.model, api_key, args.timeout,
+                                 temperature=args.temperature)
         print("[OK] Runtime ready")
 
     # Connectivity check
     if runtime:
         try:
-            answer = runtime.generate("Reply with exactly: HELLO", [])
-            print(f"[OK] Runtime verified: {answer.strip()!r}")
+            answer = runtime.generate("Reply with exactly: HELLO", [],
+                                      system_prompt=NO_RAG_SYSTEM_PROMPT)
+            print(f"[OK] Runtime verified: {strip_reasoning(answer).strip()!r}")
         except Exception as e:
             print(f"[FAIL] Runtime check failed: {e}")
             sys.exit(1)
@@ -310,12 +432,15 @@ def main():
     results_path = output_dir / "eval_results.json"
     completed: dict[str, dict] = {}
     if not args.no_resume and results_path.exists():
-        with open(results_path, "r", encoding="utf-8") as f:
-            for r in json.load(f):
-                completed[r["question_id"]] = r
+        completed = load_completed(results_path)
         print(f"Resuming: {len(completed)} previously completed\n")
+        from evaluation.agent_eval_runner import scorer_version_note
+        if scorer_version_note(completed.values()):
+            print(scorer_version_note(completed.values()) + "\n")
 
     results: list[EvalResult] = []
+    errored: list[str] = []
+    consecutive_errors = 0
     total = len(qs)
     t0_all = time.time()
     total_tokens = 0
@@ -326,7 +451,7 @@ def main():
 
         if qid in completed:
             prev = completed[qid]
-            results.append(EvalResult(**prev))
+            results.append(EvalResult.from_stored(prev))
             total_tokens += prev.get("tokens_used", 0)
             print(f"  [{idx}/{total}] {qid}: RESUMED (score={prev['score']:.2f})")
             continue
@@ -345,6 +470,7 @@ def main():
         t0 = time.time()
         answer = ""
         tokens = 0
+        failure = ""
 
         try:
             if args.backend == "agent":
@@ -357,12 +483,36 @@ def main():
                 cr = cascade.route(q["question"], chunk_texts)
                 answer = cr.answer
             else:
-                # Direct Runtime generation
-                answer = runtime.generate(q["question"], chunk_texts)
+                # Direct Runtime generation.  Without --rag there is no
+                # context, so the "ONLY the provided context" default prompt
+                # must not be used.
+                answer = runtime.generate(
+                    q["question"], chunk_texts,
+                    system_prompt=None if args.rag else NO_RAG_SYSTEM_PROMPT,
+                )
         except Exception as e:
-            answer = f"[ERROR: {e}]"
+            failure = f"[ERROR: {type(e).__name__}: {e}]"
 
         elapsed = time.time() - t0
+
+        if failure:
+            # A failed call is not an answer: do not score or save it, so the
+            # question runs again on the next (resumed) invocation.
+            errored.append(qid)
+            consecutive_errors += 1
+            print(f" {failure} -- not recorded")
+            if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                print(f"[FAIL] {consecutive_errors} consecutive failures; stopping")
+                break
+            continue
+        consecutive_errors = 0
+
+        # Inline <think>...</think> must not be scored as the answer.
+        answer = strip_reasoning(answer or "")
+        if not tokens:
+            # Runtime/cascade do not report usage; without an estimate the
+            # --budget cap could never trigger.
+            tokens = estimate_tokens(q["question"], chunk_texts, answer)
 
         sub = runner.score_answer(q, answer)
         score = sub.get("weighted_total", 0.0)
@@ -388,9 +538,11 @@ def main():
         print(f" {tag} (score={er.score:.2f}, {er.elapsed_s:.1f}s{cost_str})")
 
         # Incremental save
+        # (everything completed so far, including resumed rows outside this
+        # invocation's --max/--category filter)
         tmp = results_path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump([asdict(r) for r in results], f, indent=2)
+            json.dump(list(completed.values()), f, indent=2)
         tmp.replace(results_path)
 
     wall_time = time.time() - t0_all
@@ -412,6 +564,7 @@ def main():
         "estimated_cost_usd": round(total_cost, 4) if not is_local else 0.0,
         "wall_time_s": round(wall_time, 1),
         "questions_run": len([r for r in results if r.elapsed_s > 0]),
+        "questions_errored": errored,
     }
     if args.cascade and cascade:
         meta["cascade_stats"] = cascade.stats()
@@ -447,6 +600,13 @@ def main():
     if cascade:
         cascade.close()
 
+    if errored:
+        print(f"[WARN] {len(errored)} question(s) failed and were NOT scored or saved "
+              f"({', '.join(errored[:5])}{'...' if len(errored) > 5 else ''}); "
+              f"re-run to retry them. The summary above covers {len(results)} of {total}.")
+        return 2
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

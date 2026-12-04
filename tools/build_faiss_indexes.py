@@ -1,12 +1,24 @@
 """
-Build FAISS vector indexes from FTS5 metadata via Ollama embedding.
+Build FAISS vector indexes from FTS5 metadata via the embedding server.
 
-Handles CPU-only Ollama by embedding one-at-a-time with adaptive fallback.
+Handles a CPU-only server by embedding one-at-a-time with adaptive fallback.
 Processes indexes smallest-first for quick wins.
 
 Usage:
     python -u tools/build_faiss_indexes.py [--max-chunks N] [--batch-size N]
     python -u tools/build_faiss_indexes.py --index-name NAME
+
+Embedding server and model: the embedder of config/models.yaml +
+config/ports.yaml (or JCODER_EMBEDDER_ENDPOINT), the one JCoder itself uses.
+This tool names none of its own.
+
+Environment (the same names scripts/build_faiss_from_fts5.py reads):
+    JCODER_EMBED_URL      another embedding server (its root URL)
+    JCODER_EMBED_API_KEY  bearer key for that server, if it needs one
+    JCODER_EMBED_MODEL    another embedding model
+
+The server must offer the OpenAI-style /v1/embeddings route.  A chat-only
+server (Strata) cannot be used here.
 """
 
 import argparse
@@ -22,8 +34,13 @@ from pathlib import Path
 from typing import List, Optional
 
 # Unbuffered stdout for real-time progress
-if hasattr(sys.stdout, "buffer"):
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", line_buffering=True)
+# reconfigure() keeps the existing stream object; a second TextIOWrapper
+# around sys.stdout.buffer closes that buffer when either wrapper is
+# garbage-collected (two tools imported into one process lost stdout).
+try:
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+except (AttributeError, ValueError):
+    pass
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -32,9 +49,20 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.config import load_config
 
 
-EMBED_ENDPOINT = "http://localhost:11434/v1/embeddings"
-EMBED_MODEL = "nomic-embed-text-v2-moe"
+# Set by use_configured_embedder() (main calls it): the embedder JCoder is
+# configured for, not a server or model named here.
+EMBED_ENDPOINT = ""
+EMBED_MODEL = ""
 DIM = 768
+
+
+def use_configured_embedder() -> None:
+    """Point this tool at scripts.provider_cli.embedding_server()."""
+    global EMBED_ENDPOINT, EMBED_MODEL, DIM
+    from scripts.provider_cli import embedding_server
+
+    base_url, EMBED_MODEL, DIM = embedding_server()
+    EMBED_ENDPOINT = base_url + "/embeddings"
 
 
 def _content_hash(text: str) -> str:
@@ -156,9 +184,11 @@ def build_faiss(index_name: str, index_dir: str, batch_size: int = 4) -> bool:
     print(f"  [OK] {total:,} chunks to embed")
     all_vectors = np.zeros((total, DIM), dtype=np.float32)
 
+    embed_key = os.environ.get("JCODER_EMBED_API_KEY", "").strip()
     client = httpx.Client(
         timeout=httpx.Timeout(120.0),
         transport=httpx.HTTPTransport(retries=2),
+        headers={"Authorization": f"Bearer {embed_key}"} if embed_key else None,
     )
 
     try:
@@ -215,6 +245,11 @@ def discover_targets(index_dir: str, max_chunks: int) -> List[tuple]:
                 cur = conn.cursor()
                 cur.execute("SELECT count(*) FROM chunks")
                 chunks = cur.fetchone()[0]
+            except sqlite3.Error as exc:
+                # Empty or damaged file (no chunks table): one bad index
+                # must not abort discovery of all the others.
+                print(f"  [WARN] {f} is not a readable FTS5 index, skipping: {exc}")
+                continue
             finally:
                 conn.close()
 
@@ -245,15 +280,19 @@ def discover_targets(index_dir: str, max_chunks: int) -> List[tuple]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build FAISS indexes from FTS5 via Ollama")
+    parser = argparse.ArgumentParser(
+        description="Build FAISS indexes from FTS5 via the configured embedding server")
     parser.add_argument("--index-name", help="Embed a specific index")
     parser.add_argument("--max-chunks", type=int, default=50000,
                         help="Skip indexes with more than N chunks (default: 50000)")
     parser.add_argument("--batch-size", type=int, default=4,
-                        help="Embedding batch size (default: 4, safe for CPU Ollama)")
+                        help="Embedding batch size (default: 4, safe for a CPU-only server)")
     args = parser.parse_args()
+    use_configured_embedder()
+    print(f"[OK] Embedding server: {EMBED_ENDPOINT} (model={EMBED_MODEL}, dim={DIM})")
 
-    cfg = load_config(None)
+    # Storage paths only: no chat model, so no provider is resolved.
+    cfg = load_config(None, resolve_provider=False)
     index_dir = cfg.storage.index_dir
 
     if args.index_name:

@@ -1,12 +1,21 @@
-# Port assignments -- single source of truth.
-# Every service reads this file. No hardcoded ports anywhere.
+# Port assignments for the embedding and reranker servers, and the port of
+# the `legacy` chat model.  Each becomes http://localhost:<port>/v1 unless
+# the entry in models.yaml has its own `endpoint`, or JCODER_LLM_ENDPOINT /
+# JCODER_EMBEDDER_ENDPOINT / JCODER_RERANKER_ENDPOINT is set.
 #
-# Ollama mode: all services through Ollama's OpenAI-compatible API
-# vLLM mode: uncomment dedicated ports when vLLM stack is running
-#   llm: 8000
-#   embedder: 8001
-#   reranker: 8002
-# Ollama default instance (port 11434)
+# llm:      used only when `legacy` is chosen by name (`active: legacy` in
+#           providers.yaml, or JCODER_PROVIDER=legacy).  It is never a
+#           fallback for a server that is not running: the chat model's
+#           address comes from config/providers.yaml (Strata first).
+# embedder: the embedding *server*.  It is asked only when the model cannot
+#           be loaded in this process on a GPU (core/embedding_engine.py);
+#           if nothing answers here, the model is loaded in-process on the
+#           CPU.  Strata has no /embeddings endpoint, so this is separate
+#           from the chat provider.
+# reranker: always used; the reranker itself is off in models.yaml.
+#
+# 11434 is Ollama's default port.  A vLLM stack (scripts/run_vllm.ps1) uses
+# llm: 8000, embedder: 8001, reranker: 8002.
 # For dual-GPU: start second Ollama on 11435 and split llm/embedder
 llm: 11434
 embedder: 11434

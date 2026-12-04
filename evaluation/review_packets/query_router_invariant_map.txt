@@ -1,0 +1,157 @@
+AUDIT ANALYSIS: QUERY ROUTER MODULE
+
+OUTPUT SCHEMA & ROUTING DECISION FIELDS
+
+1. query_type
+- INITIALIZED: Parsed from LLM JSON response in _llm_classify, or derived via _deterministic_type in _fallback_classify (defaults to SEMANTIC if deterministic returns None).
+- INCREMENTED/MODIFIED: Overridden in _apply_routing_guards when deterministic type differs from LLM output, or demoted via _entity_demotion_target when entity filters are weak.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Downstream retrieval strategy selection, index routing, and aggregation pipeline dispatch.
+- EARLY RETURN RISK: _apply_routing_guards contains two early return paths. If deterministic is None and no entity demotion triggers, the method returns immediately, skipping guard action accumulation and final trace events. If guard_actions remains empty after evaluation, it returns early, skipping reasoning augmentation and final trace logging.
+
+2. expanded_query
+- INITIALIZED: Extracted from LLM JSON in _llm_classify, or set to the original query string in _fallback_classify.
+- INCREMENTED/MODIFIED: Conditionally replaced in _apply_routing_guards via _guarded_expanded_query when deterministic signals indicate expansion is needed.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Search index query boosting, synonym injection, and retrieval recall optimization.
+- EARLY RETURN RISK: Same early return paths in _apply_routing_guards skip expansion guard evaluation and trace recording.
+
+3. sub_queries
+- INITIALIZED: Constructed from LLM JSON array in _llm_classify, or initialized as an empty list in _fallback_classify.
+- INCREMENTED/MODIFIED: Replaced in _apply_routing_guards via _guarded_sub_queries when deterministic type is COMPLEX. Falls back to a single SEMANTIC subquery if deterministic is COMPLEX but LLM returned none. Cleared if deterministic is not COMPLEX.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Multi-hop decomposition, parallel retrieval orchestration, and sub-query routing.
+- EARLY RETURN RISK: Early returns in _apply_routing_guards bypass subquery guard logic and fallback injection.
+
+4. entity_type, text_pattern, site_filter
+- INITIALIZED: Extracted from LLM JSON entity_filters object in _llm_classify, or populated via _extract_fallback_filters in _fallback_classify.
+- INCREMENTED/MODIFIED: Not modified after initialization. Guard logic does not alter these fields.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Entity resolution, filter injection, and scoped retrieval constraints.
+- EARLY RETURN RISK: None specific to these fields, but early returns in guards skip trace updates that record their values.
+
+5. reasoning
+- INITIALIZED: Extracted from LLM JSON in _llm_classify, or set to a static fallback string in _fallback_classify.
+- INCREMENTED/MODIFIED: Appended with guard override summaries or entity demotion explanations in _apply_routing_guards.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Audit logging, debugging interfaces, and LLM feedback loops.
+- EARLY RETURN RISK: Early returns in _apply_routing_guards skip reasoning augmentation, leaving LLM or fallback reasoning unannotated with guard actions.
+
+6. route_trace
+- INITIALIZED: Default factory creates an empty list in QueryClassification.
+- INCREMENTED/MODIFIED: Appended to via _trace calls throughout _llm_classify, _fallback_classify, and _apply_routing_guards.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Observability pipelines, routing decision audit trails, and telemetry aggregation.
+- EARLY RETURN RISK: Early returns in _apply_routing_guards skip final stage trace events, potentially truncating the audit trail.
+
+7. vocab_tags
+- INITIALIZED: Default factory creates an empty dict in QueryClassification.
+- INCREMENTED/MODIFIED: Never modified in this module.
+- FINALIZED: Embedded in the returned QueryClassification instance.
+- OUTPUT DEPENDENCY: Unused in current routing logic; likely reserved for downstream lexical normalization.
+- EARLY RETURN RISK: None.
+
+COUNTERS, DERIVED METRICS & SCORES
+
+8. router_opportunity_bias
+- INITIALIZED: Coerced in __init__ via _coerce_router_opportunity_bias. Reads from parameter or HYBRIDRAG_ROUTER_OPPORTUNITY_BIAS environment variable. Clamped between 0.0 and 10.0. Defaults to 5.0 on parse failure.
+- INCREMENTED/MODIFIED: Immutable after initialization.
+- FINALIZED: Consumed in _deterministic_type as a threshold comparator, and exposed in _routing_signal_snapshot.
+- OUTPUT DEPENDENCY: Semantic opportunity override threshold, routing signal telemetry.
+- EARLY RETURN RISK: None.
+
+9. aggregate_signal_score
+- INITIALIZED: Computed fresh in _aggregate_signal_score per invocation.
+- INCREMENTED/MODIFIED: Accumulates integer points based on keyword/regex matches for counting, listing, existence, and site/deliverable aggregation cues.
+- FINALIZED: Consumed in _deterministic_type, _entity_demotion_target, and _routing_signal_snapshot.
+- OUTPUT DEPENDENCY: Routing type thresholding, demotion fallback logic.
+- EARLY RETURN RISK: None (pure function).
+
+10. tabular_signal_score
+- INITIALIZED: Computed fresh in _tabular_signal_score per invocation.
+- INCREMENTED/MODIFIED: Accumulates integer points based on show me/where is patterns, PO status cues, tracker/report nouns, and document show/document verbs.
+- FINALIZED: Consumed in _deterministic_type, _entity_demotion_target, and _routing_signal_snapshot.
+- OUTPUT DEPENDENCY: Routing type thresholding, demotion fallback logic.
+- EARLY RETURN RISK: None (pure function).
+
+11. entity_signal_score
+- INITIALIZED: Computed fresh in _entity_signal_score per invocation.
+- INCREMENTED/MODIFIED: Accumulates integer points based on contact/POC queries, specific document/contract/PO lookups, shipment nouns, and report/file patterns.
+- FINALIZED: Consumed in _deterministic_type and _routing_signal_snapshot.
+- OUTPUT DEPENDENCY: Routing type thresholding, signal telemetry.
+- EARLY RETURN RISK: None (pure function).
+
+12. semantic_opportunity_score
+- INITIALIZED: Computed fresh in _semantic_opportunity_score per invocation.
+- INCREMENTED/MODIFIED: Accumulates points for synthesis, evidence, narrative, and requirement cues. Deducts points for exact count cues or ranking without evidence. Clamped between 0 and 10.
+- FINALIZED: Consumed in _deterministic_type and _routing_signal_snapshot.
+- OUTPUT DEPENDENCY: Semantic override thresholding against router_opportunity_bias.
+- EARLY RETURN RISK: None (pure function).
+
+13. guard_actions (local accumulator)
+- INITIALIZED: Empty list in _apply_routing_guards.
+- INCREMENTED/MODIFIED: Appended with type override, expanded_query modification, or sub_queries modification markers.
+- FINALIZED: Used to construct reasoning suffix and final trace event. Discarded after method exit.
+- OUTPUT DEPENDENCY: Reasoning string construction, trace completeness.
+- EARLY RETURN RISK: Early returns bypass guard_actions evaluation, leaving reasoning unannotated and trace incomplete.
+
+PUBLIC METHOD SIGNATURES & RETURN TYPES
+
+- classify(self, query: str) -> QueryClassification: Primary entry point. Orchestrates LLM classification, fallback routing, and guard application.
+- compile_aggregation_plan(self, query: str, *, candidate_plan: dict | str | None=None) -> AggregationPlan | None: Delegates to external planner. Returns None on ValueError.
+- _coerce_router_opportunity_bias(value: float | str | None=None) -> float: Static utility. Normalizes bias parameter or environment variable.
+
+ROUTING & FALLBACK DECISION LOGIC
+
+Primary Classification Path:
+The classify method first checks LLM availability. If unavailable, it immediately delegates to _fallback_classify. If available, it invokes _llm_classify, which calls the LLM with a strict JSON schema, parses the response, constructs a QueryClassification, logs a trace event, and returns it. The result is then passed to _apply_routing_guards. Any exception during LLM classification triggers error logging and falls back to _fallback_classify.
+
+Fallback Classification Path:
+_fallback_classify computes a deterministic type via _deterministic_type. If deterministic returns None, it defaults to SEMANTIC. For ENTITY, AGGREGATE, or TABULAR types, it extracts filters via _extract_fallback_filters. It constructs a QueryClassification with a static fallback reasoning string, logs a trace event, and passes it to _apply_routing_guards.
+
+Guard Application Logic:
+_apply_routing_guards computes a deterministic type for the original query. If deterministic is None, it checks for entity demotion via _entity_demotion_target. If demotion occurs, it updates query_type and reasoning, logs a trace, and returns early. If no demotion occurs, it logs a final trace and returns early. If deterministic is not None, it overrides query_type if it differs from the LLM output. It then evaluates expanded_query and sub_queries guards. If any guard modifies fields, it appends markers to guard_actions, updates reasoning with a guard override suffix, logs a final trace, and returns. If no guards trigger, it returns early with an empty guard_actions trace.
+
+Scoring & Confidence Signals
+
+Semantic Opportunity Signal:
+Operates on a 0-10 scale. Rewards synthesis, evidence citation, narrative interpretation, and requirement queries. Penalizes exact counting, ranking without evidence, and structured breakdown requests. Compared directly against router_opportunity_bias to force SEMANTIC routing when the score meets or exceeds the bias threshold.
+
+Aggregate Signal:
+Unbounded integer scoring. Rewards counting, listing, existence verification, site/deliverable aggregation, and specific report types. Used as a primary threshold in deterministic routing and entity demotion fallback.
+
+Tabular Signal:
+Unbounded integer scoring. Rewards show me/where is patterns combined with table/tracker nouns, PO status tracking, and document show/document verbs. Explicitly zeroed if the query matches document identity lookup patterns. Used for thresholding and demotion fallback.
+
+Entity Signal:
+Unbounded integer scoring. Rewards contact/POC lookups, specific document/contract/PO identification, shipment nouns, and report/file patterns. Used for thresholding and telemetry.
+
+Deterministic Routing Thresholds:
+The deterministic classifier evaluates signals in a strict priority order. Semantic opportunity override takes precedence if it meets the bias threshold. Document content, location, and property checks follow. Specific PO, CDRL, and shipment patterns are evaluated. Aggregate, tabular, and entity scores are compared against thresholds of 3, with aggregate taking precedence over tabular, and tabular over entity. Fallback returns None if no pattern matches.
+
+FUNCTIONS OVER 50 LINES REQUIRING EXTRACTION
+
+1. _apply_routing_guards
+Approximately sixty-five lines. Contains dual early return paths, nested conditional guard evaluation, trace logging, reasoning augmentation, and subquery fallback injection. The branching complexity obscures guard evaluation order and makes trace completeness difficult to verify. Extraction into discrete guard evaluators (type guard, expansion guard, subquery guard, trace finalizer) is required.
+
+2. _guarded_expanded_query
+Approximately eighty-five lines. Implements a long chain of conditional expansions based on query intent, entity extraction, temporal parsing, and procurement/shipment cues. The linear if/elif structure mixes extraction, normalization, and term appending logic. Extraction into intent-specific expansion strategies or a pipeline of expansion transformers is required.
+
+3. _deterministic_type
+Approximately seventy-five lines. Evaluates multi-hop lookups, compare questions, semantic opportunity thresholds, document content/location/property checks, specific PO/CDRL patterns, and score-based thresholding. The sequential regex and keyword checks create a fragile priority chain. Extraction into a deterministic classifier pipeline with explicit priority tiers and score evaluation stages is required.
+
+4. _semantic_opportunity_score
+Approximately fifty-five lines. Accumulates and deducts points across synthesis terms, exactness cues, ranking patterns, and CDRL references. The scoring logic mixes additive and subtractive rules with clamping. Extraction into a scoring rule registry or weighted term evaluator is required.
+
+REFACTORING VERIFICATION CHECKLIST
+
+- Preserve exact early return paths in _apply_routing_guards. Any change to guard evaluation order or trace logging timing will alter route_trace completeness and reasoning suffix construction.
+- Maintain deterministic type priority chain. Semantic opportunity override must remain evaluated before document content/location/property checks. Score thresholding must preserve aggregate > tabular > entity precedence.
+- Ensure _entity_demotion_target only triggers when deterministic is None and LLM type is ENTITY. Demotion must not override strong entity evidence.
+- Verify _guarded_expanded_query fallback behavior. When no expansion rule matches, it must return the current expanded query or original query unchanged.
+- Confirm _guarded_sub_queries returns None for non-COMPLEX deterministic types, clears subqueries for non-COMPLEX deterministic types, and injects a single SEMANTIC subquery only when deterministic is COMPLEX and LLM returned none.
+- Validate score clamping and threshold comparisons. semantic_opportunity_score must remain clamped 0-10. Aggregate/tabular/entity thresholds must remain at 3. Bias comparison must use >=.
+- Preserve trace event stage names and payload structure. Downstream observability pipelines likely depend on exact stage strings and key names.
+- Maintain _coerce_router_opportunity_bias clamping behavior. Values outside 0.0-10.0 must be clamped. Parse failures must default to 5.0.
+- Ensure _extract_fallback_filters correctly maps ENTITY/AGGREGATE/TABULAR fallback types to entity_type, text_pattern, and site_filter without cross-contamination.
+- Verify that vocab_tags remains untouched. No downstream logic in this module modifies it, and refactoring must not introduce accidental mutations.

@@ -15,8 +15,24 @@ import concurrent.futures
 from dataclasses import dataclass
 from typing import List, Optional
 
+from .context_builder import GROUNDED_SYSTEM_PROMPT, format_passages, sources_list
 from .retrieval_engine import RetrievalEngine
-from .runtime import Runtime
+from .runtime import DEFAULT_SYSTEM_PROMPT, Runtime
+
+
+def grounded_generate(runtime, question: str, chunks: List[dict]) -> str:
+    """Generate from retrieved chunks, shown to the model numbered and labelled.
+
+    Each chunk is passed as "[n] where it is from" + its text, so the model
+    can cite what it used; the chunks used to be passed bare, with no way
+    to tell one source from another.  A runtime still on the built-in
+    prompt gets the citing instructions; a prompt the caller configured is
+    left alone.
+    """
+    blocks = format_passages(chunks)
+    if getattr(runtime, "_system_prompt", None) == DEFAULT_SYSTEM_PROMPT:
+        return runtime.generate(question, blocks, system_prompt=GROUNDED_SYSTEM_PROMPT)
+    return runtime.generate(question, blocks)
 
 
 @dataclass
@@ -26,6 +42,8 @@ class AnswerResult:
     sources: List[str]
     chunk_count: int
     chunks: Optional[List[dict]] = None
+    # "[n] label" for each chunk, numbered as the model saw them
+    citations: Optional[List[str]] = None
 
 
 class Orchestrator:
@@ -50,15 +68,19 @@ class Orchestrator:
         the worker thread will complete in the background if the HTTP
         client timeout fires first.
         """
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(self._answer_sync, question)
-            try:
-                return future.result(timeout=self._timeout)
-            except concurrent.futures.TimeoutError:
-                future.cancel()
-                raise TimeoutError(
-                    f"Pipeline exceeded {self._timeout}s timeout"
-                )
+        # No "with" block: its exit calls shutdown(wait=True), which would
+        # block on the still-running worker and defeat the timeout.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(self._answer_sync, question)
+        try:
+            return future.result(timeout=self._timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise TimeoutError(
+                f"Pipeline exceeded {self._timeout}s timeout"
+            )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _answer_sync(self, question: str) -> AnswerResult:
         """Synchronous answer pipeline (runs inside timeout wrapper)."""
@@ -71,14 +93,14 @@ class Orchestrator:
                 chunk_count=0,
             )
 
-        chunk_texts = [c.get("content", "") for c in chunks]
         sources = list({c.get("source_path", "unknown") for c in chunks})
 
-        response = self.runtime.generate(question, chunk_texts)
+        response = grounded_generate(self.runtime, question, chunks)
 
         return AnswerResult(
             answer=response,
             sources=sorted(sources),
             chunk_count=len(chunks),
             chunks=chunks,
+            citations=sources_list(chunks),
         )

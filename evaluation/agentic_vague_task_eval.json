@@ -1,0 +1,51 @@
+[
+  {"id": "agent_vague_001", "category": "agentic_self_generate", "difficulty": "medium",
+   "question": "The RAG retrieval is returning irrelevant chunks. Build something to diagnose why.",
+   "expected_keywords": ["score", "relevance", "query", "embedding", "similarity", "threshold", "debug", "log", "inspect", "cosine"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_002", "category": "agentic_self_generate", "difficulty": "medium",
+   "question": "Our overnight batch job keeps failing around chunk 40,000. Make it resilient.",
+   "expected_keywords": ["checkpoint", "resume", "retry", "batch", "save", "progress", "except", "recover", "atomic", "write"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_003", "category": "agentic_self_generate", "difficulty": "hard",
+   "question": "Users are complaining that some queries take 2 seconds and others take 45 seconds. Figure out a way to understand why and fix it.",
+   "expected_keywords": ["latency", "profile", "time", "measure", "cache", "reranker", "embedding", "bottleneck", "trace", "slow"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_004", "category": "agentic_self_generate", "difficulty": "hard",
+   "question": "We need to know if our model is hallucinating in production. Design a solution.",
+   "expected_keywords": ["ground", "source", "citation", "confidence", "verify", "check", "retriev", "evidence", "faithfulness", "score"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_005", "category": "agentic_self_generate", "difficulty": "hard",
+   "question": "The team wants to A/B test two different chunking strategies on the same corpus. Build the infrastructure.",
+   "expected_keywords": ["chunk", "strategy", "compare", "metric", "split", "eval", "score", "baseline", "candidate", "experiment"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_006", "category": "agentic_self_generate", "difficulty": "expert",
+   "question": "The router keeps sending structured data questions to the semantic path instead of the database path. It's costing us money. Fix the routing.",
+   "expected_keywords": ["router", "regex", "pattern", "classify", "semantic", "structured", "tabular", "aggregate", "entity", "deterministic"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_007", "category": "agentic_self_generate", "difficulty": "expert",
+   "question": "We're getting duplicate results in our RAG responses — same content from different source files. The users are noticing. Solve this properly.",
+   "expected_keywords": ["dedup", "hash", "similarity", "cosine", "threshold", "content", "unique", "cluster", "fingerprint", "remove"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_008", "category": "agentic_self_generate", "difficulty": "expert",
+   "question": "Management wants a dashboard showing RAG system health — retrieval quality, response latency, hallucination rate, and cost per query. Build it.",
+   "expected_keywords": ["dashboard", "metric", "latency", "quality", "cost", "monitor", "track", "log", "display", "alert"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_009", "category": "agentic_self_generate", "difficulty": "expert",
+   "question": "Our embedding model is using 22GB of VRAM and we only have 24GB. We need to add a reranker but there's no room. Figure out how to make it all fit.",
+   "expected_keywords": ["memory", "offload", "quantiz", "batch", "unload", "load", "swap", "onnx", "cpu", "half", "fp16", "optimize"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "agent_vague_010", "category": "agentic_self_generate", "difficulty": "expert",
+   "question": "A customer reported that asking 'What failed at Site Alpha last year?' returns nothing, but asking 'Show me failure events at Site Alpha in 2025' works fine. Same data, different words. Fix the system so both work.",
+   "expected_keywords": ["synonym", "alias", "normalize", "temporal", "parse", "rewrite", "expand", "query", "intent", "rephrase"],
+   "expected_imports": [], "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}}
+]

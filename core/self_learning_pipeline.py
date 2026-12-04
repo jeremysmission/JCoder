@@ -225,17 +225,28 @@ class SelfLearningPipeline:
 
         # Inject experience replay examples
         experience_prefix = ""
+        exps = []
+        shown_experiences = []  # the ones that really went into a prompt
         if self.experience:
             exps = self.experience.retrieve(question, top_k=2)
             experience_prefix = self.experience.format_as_examples(
                 exps, max_chars=1000
             )
 
+        # The strategy that actually runs.  A selected strategy with no
+        # module behind it ("cascade", or one whose module is not wired)
+        # falls through to the standard path and must be credited as such.
+        executed_strategy = "standard"
+        if strategy == "corrective" and self.corrective:
+            executed_strategy = "corrective"
+
         if strategy == "best_of_n" and self.best_of_n:
+            executed_strategy = "best_of_n"
             result = self.best_of_n.generate(question, chunk_texts)
             response = result.answer
             reasoning = ""
         elif strategy == "reflective" and self.star:
+            executed_strategy = "reflective"
             reasoning, response = self.star.answer_with_reasoning(
                 question, chunk_texts
             )
@@ -243,6 +254,7 @@ class SelfLearningPipeline:
             # Standard or corrective (retrieval already handled)
             system_prompt = None
             if experience_prefix:
+                shown_experiences = list(exps)
                 system_prompt = experience_prefix + "\n\n" + (
                     "You are a code assistant. Answer using ONLY the "
                     "provided context."
@@ -257,6 +269,7 @@ class SelfLearningPipeline:
         # --- Step 5: Reflection ---
         reflection_scores = {}
         confidence = retrieval_meta.get("confidence", 0.5)
+        reflection_failed = False
 
         if self.reflection:
             try:
@@ -264,7 +277,15 @@ class SelfLearningPipeline:
                     question, chunks, response
                 )
                 confidence = reflection_scores.get("confidence", confidence)
+                if reflection_scores.get("unparsed", 0) >= 3:
+                    # Not one judge reply held a score: the 0.5 is a
+                    # placeholder.  Nothing below may learn from it, or
+                    # every unreadable verdict would count as a success.
+                    reflection_failed = True
             except Exception as exc:
+                # Confidence stays at its unmeasured default (1.0 for plain
+                # retrieval); the feedback loops below must not learn from it.
+                reflection_failed = True
                 log.debug("Pipeline step failed: %s", exc)
 
         # --- Step 6: Confidence Gating ---
@@ -280,14 +301,14 @@ class SelfLearningPipeline:
         chunk_ids = [c.get("id", "") for c in chunks]
 
         # Stigmergy deposit
-        if self.stigmergy:
+        if self.stigmergy and not reflection_failed:
             try:
                 self.stigmergy.deposit(chunk_ids, query_type, success)
             except Exception as exc:
                 log.debug("Pipeline step failed: %s", exc)
 
         # Experience storage (only high quality)
-        if self.experience and confidence >= 0.6:
+        if self.experience and confidence >= 0.6 and not reflection_failed:
             try:
                 self.experience.store(
                     exp_id=query_id,
@@ -299,11 +320,33 @@ class SelfLearningPipeline:
             except Exception as exc:
                 log.debug("Pipeline step failed: %s", exc)
 
+        # Experience value: an example that was shown is credited with how
+        # the answer it helped produce turned out.  Without this the
+        # q_value part of the replay ranking stayed 0 for every experience.
+        # Only a measured confidence counts (no reflection = the 1.0 default).
+        if shown_experiences and reflection_scores and not reflection_failed:
+            for exp in shown_experiences:
+                try:
+                    self.experience.update_q_value(exp.exp_id, confidence)
+                except Exception as exc:
+                    log.debug("Pipeline step failed: %s", exc)
+
+        # STaR: a reflective answer that was judged good becomes an example
+        # for later questions.  Only answer_with_reasoning runs here, and it
+        # only reads the trace library, so without this nothing was ever
+        # added to it.  record_trace applies the pass mark itself.
+        if (executed_strategy == "reflective" and reflection_scores
+                and not reflection_failed):
+            try:
+                self.star.record_trace(question, reasoning, response, confidence)
+            except Exception as exc:
+                log.debug("Pipeline step failed: %s", exc)
+
         # Meta-cognitive outcome
-        if self.meta:
+        if self.meta and not reflection_failed:
             try:
                 self.meta.report_outcome(
-                    question, strategy, confidence,
+                    question, executed_strategy, confidence,
                     latency_ms=(time.time() - t0) * 1000,
                 )
             except Exception as exc:

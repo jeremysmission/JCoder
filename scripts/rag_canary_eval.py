@@ -1,7 +1,7 @@
 """
 RAG Canary + Trick + Injection + Coding Evaluation
 ------------------------------------------------------
-Tests whether the local model (devstral/phi4 via Ollama) is actually
+Tests whether the local model (the active provider's model) is actually
 using RAG source material vs. just reasoning from training data.
 
 Test categories:
@@ -11,38 +11,83 @@ Test categories:
   4. CODING: Hard coding challenges (compare offline AI vs Claude)
 
 Usage:
-    python scripts/rag_canary_eval.py [--model phi4:14b-q4_K_M]
+    python scripts/rag_canary_eval.py [--provider NAME] [--model NAME]
+    python scripts/rag_canary_eval.py --provider ollama --model phi4:14b-q4_K_M
 """
 
+import argparse
 import json
 import os
 import sys
 import time
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from core.llm_text import strip_reasoning
+from scripts.provider_cli import (
+    PROVIDER_MAX_TOKENS, add_provider_arguments, resolve_chat_target,
+)
+
+# Run as a script, the model server comes from the provider layer
+# (scripts/provider_cli.py): --provider / --model / --endpoint, else the
+# active provider.  The values below are the native Ollama path, used with
+# --endpoint, with JCODER_OLLAMA_ENDPOINT, with provider "legacy", and when
+# these functions are imported without a chat target.
+LEGACY_MODEL = "phi4:14b-q4_K_M"
+LEGACY_ENDPOINT = "http://localhost:11434"
+DEFAULT_MODEL = os.environ.get("JCODER_EVAL_MODEL", LEGACY_MODEL)
+OLLAMA_ENDPOINT = os.environ.get("JCODER_OLLAMA_ENDPOINT", LEGACY_ENDPOINT).rstrip("/")
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = native Ollama API
+# at OLLAMA_ENDPOINT with DEFAULT_MODEL.
+_CHAT = None
 
 
-def query_ollama(prompt: str, model: str = "phi4:14b-q4_K_M",
-                 system: str = "", timeout: int = 120) -> str:
-    """Query local Ollama model."""
+def query_ollama(prompt: str, model: str = "",
+                 system: str = "", timeout: int = 120, chat=None) -> str:
+    """Query the local model.
+
+    Through the provider backend of ``chat`` (default: the target main()
+    chose).  Imported with no target at all (main() always sets one): the
+    native Ollama API.
+    """
     import urllib.request
-    url = "http://localhost:11434/api/generate"
+    chat = chat if chat is not None else _CHAT
+    system = system or "You are JCoder, an AI coding assistant. Answer using retrieved source material when available. If you don't know, say so."
+    if chat is not None and not chat.native:
+        try:
+            # 1024 tokens is the native budget; a model that reasons first
+            # would spend it before answering.
+            return chat.complete(prompt, system=system, temperature=0.1,
+                                 max_tokens=PROVIDER_MAX_TOKENS)
+        except Exception as e:
+            return f"[ERROR] {e}"
+    endpoint = chat.endpoint if chat is not None else OLLAMA_ENDPOINT
+    url = f"{endpoint}/api/generate"
     payload = {
-        "model": model,
+        "model": model or (chat.model if chat is not None else DEFAULT_MODEL),
         "prompt": prompt,
-        "system": system or "You are JCoder, an AI coding assistant. Answer using retrieved source material when available. If you don't know, say so.",
+        "system": system,
         "stream": False,
         "options": {"temperature": 0.1, "num_predict": 1024},
     }
     try:
         req = urllib.request.Request(
             url, data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json",
+                     **((chat.headers() or {}) if chat is not None else {})},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
-            return data.get("response", "")
+            # Canary phrases are searched in this text: reasoning that merely
+            # mentions them must not count as an answer.
+            return strip_reasoning(data.get("response", "") or "")
     except Exception as e:
         return f"[ERROR] {e}"
 
@@ -224,8 +269,10 @@ def score_answer(answer: str, test: dict) -> dict:
     }
 
 
-def run_eval(model: str = "phi4:14b-q4_K_M"):
+def run_eval(model: str = "", chat=None):
     """Run full RAG canary evaluation."""
+    chat = chat if chat is not None else _CHAT
+    model = model or (chat.model if chat is not None else DEFAULT_MODEL)
     all_tests = CANARY_TESTS + TRICK_TESTS + INJECTION_TESTS + CODING_TESTS
     results = []
     categories = {}
@@ -259,7 +306,7 @@ def run_eval(model: str = "phi4:14b-q4_K_M"):
             prompt = f"Using the following sources, answer the question.\n{context}\n\nQuestion: {test['question']}"
 
         t0 = time.monotonic()
-        answer = query_ollama(prompt, model=model)
+        answer = query_ollama(prompt, model=model, chat=chat)
         latency = time.monotonic() - t0
 
         scores = score_answer(answer, test)
@@ -322,14 +369,23 @@ def run_eval(model: str = "phi4:14b-q4_K_M"):
     return results
 
 
-def main():
-    model = "phi4:14b-q4_K_M"
-    for i, arg in enumerate(sys.argv[1:]):
-        if arg == "--model" and i + 1 < len(sys.argv) - 1:
-            model = sys.argv[i + 2]
+def main(argv=None):
+    global _CHAT
+    parser = argparse.ArgumentParser(description="RAG canary / trick / injection / coding eval")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT,
+                           model_env="JCODER_EVAL_MODEL",
+                           endpoint_env="JCODER_OLLAMA_ENDPOINT")
+    args = parser.parse_args(argv)
+    # Resolved here, never at import: this probes local ports.
+    _CHAT = resolve_chat_target(
+        legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+        provider=args.provider, model=args.model, endpoint=args.endpoint,
+        api_key_env=args.api_key_env, model_env="JCODER_EVAL_MODEL",
+        endpoint_env="JCODER_OLLAMA_ENDPOINT", timeout_s=120,
+    )
 
     os.chdir(os.environ.get("JCODER_ROOT", str(Path(__file__).resolve().parent.parent)))
-    run_eval(model)
+    run_eval(_CHAT.model, chat=_CHAT)
 
 
 if __name__ == "__main__":

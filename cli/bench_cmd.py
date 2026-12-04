@@ -46,7 +46,9 @@ SAMPLE_QUERIES = [
 
 
 @click.command(name="bench-search")
-@click.option("--queries", default=10, help="Number of queries to run")
+@click.option("--queries", default=10,
+              type=click.IntRange(1, len(SAMPLE_QUERIES)),
+              help=f"Number of queries to run (1-{len(SAMPLE_QUERIES)})")
 @click.option("--top-k", default=10, help="Results per query")
 @click.option("--index-dir", default=None, help="Override index directory")
 def bench_search(queries: int, top_k: int, index_dir: str | None):
@@ -70,7 +72,8 @@ def bench_search(queries: int, top_k: int, index_dir: str | None):
             if cfg.memory_index_dir:
                 scan_dirs.append(Path(cfg.memory_index_dir))
         except Exception:
-            scan_dirs.append(Path(os.environ.get("JCODER_DATA", "data")) / "indexes")
+            from core.paths import resolve_data_path
+            scan_dirs.append(Path(resolve_data_path("data/indexes")))
 
     # Deduplicate and resolve
     seen: set[Path] = set()
@@ -90,7 +93,7 @@ def bench_search(queries: int, top_k: int, index_dir: str | None):
 
     if not db_files:
         console.print("[FAIL] No FTS5 indexes found in any configured directory")
-        return
+        raise SystemExit(1)
 
     console.print(f"Found {len(db_files)} FTS5 indexes across "
                   f"{len(unique_dirs)} directories")

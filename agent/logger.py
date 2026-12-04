@@ -38,6 +38,7 @@ class AgentLogger:
         self._lock = threading.Lock()
         self._current_fh: Optional[Any] = None
         self._current_path: Optional[Path] = None
+        self._current_day = ""
 
     def log(
         self,
@@ -59,9 +60,15 @@ class AgentLogger:
         line = json.dumps(asdict(entry), default=str) + "\n"
 
         with self._lock:
-            fh = self._get_file_handle()
-            fh.write(line)
-            fh.flush()
+            # Logging must never take the agent down: a full disk or a
+            # locked file used to raise out of the middle of a tool call.
+            try:
+                fh = self._get_file_handle()
+                fh.write(line)
+                fh.flush()
+            except (OSError, ValueError) as exc:
+                _log.warning("Agent log write failed: %s", exc)
+                self._drop_handle()
 
 
     def log_task_start(self, session_id: str, task: str) -> None:
@@ -194,32 +201,40 @@ class AgentLogger:
 
 
     def _get_file_handle(self):
-        """Return (or rotate to) the correct daily log file. Caller holds lock."""
+        """Return (or rotate to) the correct daily log file. Caller holds lock.
+
+        Files for one day are ``agent_<day>.jsonl``, then ``.1.jsonl``,
+        ``.2.jsonl`` ...; writing continues in the newest one until it is
+        full.  (Comparing against the base name on every call opened a new
+        file for every entry once the first file had filled up.)
+        """
         today = datetime.now(timezone.utc).strftime("%Y%m%d")
+
+        if self._current_fh is not None and self._current_day == today:
+            try:
+                if self._current_path.stat().st_size < self._max_bytes:
+                    return self._current_fh
+            except OSError:
+                pass    # deleted underneath us: reopen below
+        self._drop_handle()
+
         path = self._log_dir / f"agent_{today}.jsonl"
-
-        needs_new = (
-            self._current_fh is None
-            or self._current_path != path
-            or (path.exists() and path.stat().st_size >= self._max_bytes)
-        )
-
-        if needs_new:
-            if self._current_fh is not None:
-                self._current_fh.close()
-            # Handle rotation: add suffix if file exceeds max size
-            if path.exists() and path.stat().st_size >= self._max_bytes:
-                n = 1
-                while True:
-                    rotated = self._log_dir / f"agent_{today}.{n}.jsonl"
-                    if not rotated.exists():
-                        path = rotated
-                        break
-                    n += 1
-            self._current_fh = open(path, "a", encoding="utf-8")
-            self._current_path = path
-
+        n = 0
+        while path.exists() and path.stat().st_size >= self._max_bytes:
+            n += 1
+            path = self._log_dir / f"agent_{today}.{n}.jsonl"
+        self._current_fh = open(path, "a", encoding="utf-8")
+        self._current_path = path
+        self._current_day = today
         return self._current_fh
+
+    def _drop_handle(self) -> None:
+        if self._current_fh is not None:
+            try:
+                self._current_fh.close()
+            except (OSError, ValueError):
+                pass
+            self._current_fh = None
 
     def close(self) -> None:
         """Flush and close the current file handle."""
@@ -227,6 +242,15 @@ class AgentLogger:
             if self._current_fh is not None:
                 self._current_fh.close()
                 self._current_fh = None
+
+    def __del__(self) -> None:
+        # A logger dropped without close() left its file to the collector.
+        try:
+            fh = self.__dict__.get("_current_fh")
+            if fh is not None:
+                fh.close()
+        except Exception:
+            pass
 
 
 

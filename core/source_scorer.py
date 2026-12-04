@@ -96,8 +96,10 @@ class SourceScorer:
 
     def score(self, paper: Dict, query: str) -> CredibilityScore:
         """Score a single paper dict against *query*."""
-        title = paper.get("title", "")
-        abstract = paper.get("abstract", "")
+        # Fetchers emit explicit nulls ("abstract": None); .get's default
+        # only covers a missing key.
+        title = str(paper.get("title") or "")
+        abstract = str(paper.get("abstract") or "")
         try:
             year = int(paper.get("year", 0) or 0)
         except (ValueError, TypeError, OverflowError):
@@ -110,8 +112,8 @@ class SourceScorer:
                 citations = int(raw_cites)
         except (ValueError, TypeError, OverflowError):
             citations = 0
-        source = paper.get("source", "")
-        url = paper.get("url", "")
+        source = str(paper.get("source") or "")
+        url = str(paper.get("url") or "")
         has_refs = bool(paper.get("has_refs", False))
         has_code = bool(paper.get("has_code", False))
         peer_reviewed = bool(paper.get("peer_reviewed", False))

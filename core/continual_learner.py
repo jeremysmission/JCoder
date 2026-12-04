@@ -33,6 +33,8 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
+import numbers
 import sqlite3
 import time
 
@@ -40,6 +42,16 @@ log = logging.getLogger(__name__)
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.recency import (
+    DEFAULT_FLOOR,
+    DEFAULT_HALF_LIFE_DAYS,
+    DEFAULT_STRENGTH,
+    age_days,
+    blend,
+    parse_timestamp,
+)
+from core.sqlite_owner import ClosingConnection
 
 
 @dataclass
@@ -93,6 +105,10 @@ class ContinualLearner:
         eval_fn: Callable[[str, List[str]], float],
         db_path: str = "_continual/learner.db",
         regression_margin: float = 0.05,
+        recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = DEFAULT_STRENGTH,
+        recency_floor: float = DEFAULT_FLOOR,
+        max_history: int = 500,
     ):
         """
         Args:
@@ -100,15 +116,24 @@ class ContinualLearner:
                      Evaluates a capability on its test queries under current config.
             db_path: SQLite path for baseline tracking
             regression_margin: How much decline is acceptable (0.05 = 5%)
+            recency_half_life_days / recency_strength / recency_floor:
+                how much recent checks outweigh old ones in the health
+                report's recent_failure_rate (core.recency.blend; strength 0
+                = plain rate).  The regression gate itself never decays.
+            max_history: regression checks and config snapshots kept
         """
         self.eval_fn = eval_fn
         self.margin = regression_margin
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
+        self.max_history = max(1, int(max_history))
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -139,6 +164,13 @@ class ContinualLearner:
                     created_at REAL
                 )
             """)
+            columns = [r[1] for r in conn.execute(
+                "PRAGMA table_info(config_snapshots)")]
+            if "passed" not in columns:
+                # Verdict of the check the snapshot was taken for
+                # (NULL = not judged, e.g. rows from before this column).
+                conn.execute(
+                    "ALTER TABLE config_snapshots ADD COLUMN passed INTEGER")
             conn.commit()
 
     def set_baseline(
@@ -214,24 +246,23 @@ class ContinualLearner:
             )
 
         # Snapshot config for rollback
+        snapshot_id = None
         if config:
-            self._snapshot_config(config, "pre_regression_check")
+            snapshot_id = self._snapshot_config(config, "pre_regression_check")
 
         failed = []
         scores = {}
         baseline_scores = {}
 
         for bl in baselines:
-            try:
-                current_score = self.eval_fn(bl.name, bl.test_queries)
-            except Exception as exc:
-                log.debug("Baseline eval failed: %s", exc)
-                current_score = 0.0
+            measured = self._measure(bl)
+            # No usable measurement is a failed check, never a pass.
+            current_score = 0.0 if measured is None else measured
 
             scores[bl.name] = round(current_score, 4)
             baseline_scores[bl.name] = bl.score
 
-            if current_score < bl.threshold:
+            if measured is None or current_score < bl.threshold:
                 failed.append(bl.name)
 
         passed = len(failed) == 0
@@ -244,8 +275,29 @@ class ContinualLearner:
         )
 
         # Log check
-        self._log_check(check)
+        self._log_check(check, snapshot_id)
         return check
+
+    def _measure(self, bl: CapabilityBaseline) -> Optional[float]:
+        """Current 0.0-1.0 score of a capability, or None if unusable.
+
+        Unusable: eval_fn raised, or returned something that is not a
+        finite number in 0-1.  NaN compares False with every threshold (it
+        used to pass the check), and one percent-scale reading (85.0) would
+        ratchet the baseline to a level nothing can reach again.
+        """
+        try:
+            value = self.eval_fn(bl.name, bl.test_queries)
+        except Exception as exc:
+            log.warning("Capability eval failed for %s: %s", bl.name, exc)
+            return None
+        if (not isinstance(value, numbers.Real) or not math.isfinite(value)
+                or not -1e-9 <= value <= 1.0 + 1e-9):
+            log.warning(
+                "Capability eval for %s returned %r, not a 0.0-1.0 score",
+                bl.name, value)
+            return None
+        return min(1.0, max(0.0, float(value)))
 
     def update_baselines(self) -> Dict[str, float]:
         """
@@ -256,10 +308,8 @@ class ContinualLearner:
         updates = {}
 
         for bl in baselines:
-            try:
-                current = self.eval_fn(bl.name, bl.test_queries)
-            except Exception as exc:
-                log.debug("Expansion eval failed: %s", exc)
+            current = self._measure(bl)
+            if current is None:
                 continue
 
             if current > bl.score:
@@ -273,16 +323,51 @@ class ContinualLearner:
         return updates
 
     def rollback_to_last(self) -> Optional[Dict[str, Any]]:
-        """Return the most recent config snapshot for rollback."""
+        """Return the most recent config snapshot that did not fail its check.
+
+        check_regression snapshots the config it is about to judge, so the
+        newest snapshot after a failed check is the failing config itself;
+        rolling back to it restored nothing.
+        """
         with self._connect() as conn:
             cur = conn.execute(
                 "SELECT config_json FROM config_snapshots "
-                "ORDER BY created_at DESC LIMIT 1"
+                "WHERE passed IS NULL OR passed = 1 "
+                "ORDER BY created_at DESC, snapshot_id DESC LIMIT 1"
             )
             row = cur.fetchone()
         if row:
             return json.loads(row[0])
         return None
+
+    def recent_checks(
+        self, since: Any = None, limit: int = 20,
+    ) -> List[RegressionCheck]:
+        """Regression checks newest first; ``since`` (epoch, ISO-8601 string
+        or datetime) keeps those run after that time."""
+        cutoff = None
+        if since is not None:
+            cutoff = parse_timestamp(since)
+            if cutoff is None:
+                raise ValueError(f"since is not a time: {since!r}")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT passed, failed_capabilities_json, scores_json, "
+                "baselines_json, checked_at FROM regression_checks "
+                "WHERE (? IS NULL OR checked_at >= ?) "
+                "ORDER BY checked_at DESC, check_id DESC LIMIT ?",
+                (cutoff, cutoff, max(0, int(limit))),
+            ).fetchall()
+        return [
+            RegressionCheck(
+                passed=bool(r[0]),
+                failed_capabilities=json.loads(r[1] or "[]"),
+                scores=json.loads(r[2] or "{}"),
+                baselines=json.loads(r[3] or "{}"),
+                checked_at=r[4] or 0.0,
+            )
+            for r in rows
+        ]
 
     def consolidate(
         self,
@@ -336,6 +421,19 @@ class ContinualLearner:
             snapshots = (conn.execute(
                 "SELECT COUNT(*) FROM config_snapshots"
             ).fetchone() or (0,))[0]
+            history = conn.execute(
+                "SELECT passed, checked_at FROM regression_checks"
+            ).fetchall()
+
+        # Same rate with recent checks counting for more: a regression that
+        # was fixed long ago should not look like today's state.
+        now = time.time()
+        weighted = [
+            (passed, blend(1.0, ts, now, self.recency_half_life_days,
+                           self.recency_strength, self.recency_floor))
+            for passed, ts in history
+        ]
+        weight_sum = sum(w for _passed, w in weighted)
 
         return {
             "capabilities_tracked": len(baselines),
@@ -344,6 +442,8 @@ class ContinualLearner:
                     "score": bl.score,
                     "threshold": bl.threshold,
                     "test_queries": len(bl.test_queries),
+                    "measured_at": bl.measured_at,
+                    "age_days": age_days(bl.measured_at, now),
                 }
                 for bl in baselines
             },
@@ -353,23 +453,38 @@ class ContinualLearner:
                 round(failed_checks / total_checks, 3)
                 if total_checks > 0 else 0.0
             ),
+            "recent_failure_rate": (
+                round(sum(w for passed, w in weighted if not passed)
+                      / weight_sum, 3)
+                if weight_sum > 0 else 0.0
+            ),
             "config_snapshots": snapshots,
         }
 
-    def _snapshot_config(self, config: Dict[str, Any], reason: str) -> None:
+    def _snapshot_config(self, config: Dict[str, Any], reason: str) -> Optional[int]:
         try:
             with self._connect() as conn:
-                conn.execute("""
+                cur = conn.execute("""
                     INSERT INTO config_snapshots (config_json, reason, created_at)
                     VALUES (?, ?, ?)
                 """, (json.dumps(config, default=str), reason, time.time()))
                 conn.commit()
+                return cur.lastrowid
         except Exception as exc:
             log.debug("Continual learner: %s", exc)
+            return None
 
-    def _log_check(self, check: RegressionCheck) -> None:
+    def _log_check(
+        self, check: RegressionCheck, snapshot_id: Optional[int] = None,
+    ) -> None:
         try:
             with self._connect() as conn:
+                if snapshot_id is not None:
+                    conn.execute(
+                        "UPDATE config_snapshots SET passed = ? "
+                        "WHERE snapshot_id = ?",
+                        (1 if check.passed else 0, snapshot_id),
+                    )
                 conn.execute("""
                     INSERT INTO regression_checks
                     (passed, failed_capabilities_json, scores_json,
@@ -382,6 +497,20 @@ class ContinualLearner:
                     json.dumps(check.baselines),
                     check.checked_at,
                 ))
+                # Both tables grew by a row per check, for ever.  The newest
+                # passing snapshot is kept whatever its age: it is the
+                # rollback target.
+                conn.execute(
+                    "DELETE FROM regression_checks WHERE check_id NOT IN ("
+                    "SELECT check_id FROM regression_checks "
+                    "ORDER BY check_id DESC LIMIT ?)", (self.max_history,))
+                conn.execute(
+                    "DELETE FROM config_snapshots WHERE snapshot_id NOT IN ("
+                    "SELECT snapshot_id FROM config_snapshots "
+                    "ORDER BY snapshot_id DESC LIMIT ?) "
+                    "AND snapshot_id != COALESCE((SELECT MAX(snapshot_id) "
+                    "FROM config_snapshots WHERE passed = 1), -1)",
+                    (self.max_history,))
                 conn.commit()
         except Exception as exc:
             log.debug("Continual learner: %s", exc)

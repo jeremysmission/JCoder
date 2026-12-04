@@ -1,0 +1,82 @@
+[
+  {
+    "question_id": "wp_edge_001",
+    "category": "edge_case_handling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 12.2,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_edge_002",
+    "category": "edge_case_handling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 8.3,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_torch_001",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 7.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_torch_002",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 8.1,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_qlora_001",
+    "category": "ai_ml_knowledge",
+    "passed": true,
+    "reason": "",
+    "gen_time": 9.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_rl_001",
+    "category": "ai_ml_knowledge",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp__5kaday.py\", line 29, in <module>\n    assert isinstance(action, int)\n           ^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
+    "gen_time": 9.0,
+    "exit_code": 1
+  },
+  {
+    "question_id": "wp_async_001",
+    "category": "async_patterns",
+    "passed": true,
+    "reason": "",
+    "gen_time": 7.1,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_parse_001",
+    "category": "complex_parsing",
+    "passed": true,
+    "reason": "",
+    "gen_time": 12.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "wp_distill_001",
+    "category": "ai_ml_knowledge",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpxm6mx8ve.py\", line 21, in <module>\n    assert len(result) == 2\n           ^^^^^^^^^^^^^^^^\nAssertionError\n",
+    "gen_time": 7.4,
+    "exit_code": 1
+  },
+  {
+    "question_id": "wp_rag_001",
+    "category": "rag_implementation",
+    "passed": true,
+    "reason": "",
+    "gen_time": 7.6,
+    "exit_code": 0
+  }
+]

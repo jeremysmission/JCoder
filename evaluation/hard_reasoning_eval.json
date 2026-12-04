@@ -1,0 +1,85 @@
+[
+  {"id": "debug_multi_001", "category": "multi_file_debug", "difficulty": "hard",
+   "question": "Here are two Python files that work together. There's a bug causing incorrect results. Find it and fix it.\n\nFile 1 - embedder.py:\n```python\nimport numpy as np\n\ndef embed_texts(texts, model_dim=768):\n    vectors = []\n    for text in texts:\n        np.random.seed(hash(text) % 2**32)\n        vec = np.random.randn(model_dim)\n        vec = vec / np.linalg.norm(vec)  # normalize\n        vectors.append(vec)\n    return np.array(vectors)\n```\n\nFile 2 - retriever.py:\n```python\nimport numpy as np\nfrom embedder import embed_texts\n\ndef search(query, documents, top_k=3):\n    query_vec = embed_texts([query])[0]\n    doc_vecs = embed_texts(documents)\n    # cosine similarity\n    scores = np.dot(doc_vecs, query_vec)\n    ranked = sorted(range(len(scores)), key=lambda i: scores[i])\n    return [(documents[i], scores[i]) for i in ranked[:top_k]]\n\ndocs = ['python is great', 'java is verbose', 'rust is fast', 'go is simple', 'javascript is everywhere']\nresults = search('best programming language', docs)\nfor doc, score in results:\n    print(f'{score:.4f}: {doc}')\n```\n\nThe search returns the LEAST relevant documents instead of the most relevant. Find the one-line bug and explain why it happens.",
+   "expected_keywords": ["sorted", "reverse", "descending", "True", "key", "lambda", "scores", "highest", "ascending"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "debug_multi_002", "category": "multi_file_debug", "difficulty": "hard",
+   "question": "Two files interact. The pipeline silently drops 20% of chunks during ingestion. Find the bug.\n\nFile 1 - chunker.py:\n```python\ndef chunk_text(text, chunk_size=1200, overlap=200):\n    chunks = []\n    start = 0\n    while start < len(text):\n        end = start + chunk_size\n        chunk = text[start:end]\n        if len(chunk.strip()) > 0:\n            chunks.append({'text': chunk, 'start': start, 'end': end})\n        start = end - overlap\n    return chunks\n```\n\nFile 2 - ingestor.py:\n```python\nfrom chunker import chunk_text\nimport hashlib\n\ndef ingest(text, seen_hashes=set()):\n    chunks = chunk_text(text)\n    unique = []\n    for c in chunks:\n        h = hashlib.sha256(c['text'].encode()).hexdigest()\n        if h not in seen_hashes:\n            seen_hashes.add(h)\n            unique.append(c)\n    return unique\n\n# Process 5 documents\nfor i in range(5):\n    doc = f'Document {i} content here. ' * 100\n    result = ingest(doc)\n    print(f'Doc {i}: {len(result)} chunks ingested')\n```\n\nWhy does each successive document have fewer chunks ingested? The documents have different content.",
+   "expected_keywords": ["mutable", "default", "argument", "seen_hashes", "set", "shared", "persistent", "function", "call"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "debug_multi_003", "category": "multi_file_debug", "difficulty": "expert",
+   "question": "A RAG pipeline returns empty results even though the index has data. Three files interact. Find the root cause.\n\nFile 1 - config.py:\n```python\nCONFIG = {\n    'embedding_model': 'nomic-embed-text',\n    'embedding_prefix_doc': 'search_document: ',\n    'embedding_prefix_query': 'search_query: ',\n    'similarity_threshold': 0.7,\n}\n```\n\nFile 2 - indexer.py:\n```python\nfrom config import CONFIG\nimport numpy as np\n\ndef build_index(documents):\n    vectors = []\n    for doc in documents:\n        text = doc  # NOTE: no prefix added during indexing\n        vec = fake_embed(text)\n        vectors.append(vec)\n    return np.array(vectors), documents\n\ndef fake_embed(text):\n    np.random.seed(hash(text) % 2**32)\n    v = np.random.randn(768)\n    return v / np.linalg.norm(v)\n```\n\nFile 3 - searcher.py:\n```python\nfrom config import CONFIG\nfrom indexer import build_index, fake_embed\nimport numpy as np\n\ndef search(query, index_vectors, documents, top_k=5):\n    prefixed = CONFIG['embedding_prefix_query'] + query\n    qvec = fake_embed(prefixed)\n    scores = np.dot(index_vectors, qvec)\n    above_threshold = [(i, s) for i, s in enumerate(scores) if s > CONFIG['similarity_threshold']]\n    above_threshold.sort(key=lambda x: x[1], reverse=True)\n    return [(documents[i], s) for i, s in above_threshold[:top_k]]\n```\n\nDocuments are indexed without prefix but queries use 'search_query: ' prefix. Why does this cause empty results? What's the fix?",
+   "expected_keywords": ["prefix", "mismatch", "embedding", "search_document", "search_query", "cosine", "similarity", "threshold", "index", "consistent"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "debug_multi_004", "category": "multi_file_debug", "difficulty": "expert",
+   "question": "A concurrent pipeline processes documents but randomly corrupts results. It works fine single-threaded. Find the thread-safety bug.\n\n```python\nimport threading\nfrom concurrent.futures import ThreadPoolExecutor\n\nclass ChunkProcessor:\n    def __init__(self):\n        self.results = []\n        self.current_doc = None\n\n    def process_document(self, doc_path, text):\n        self.current_doc = doc_path\n        chunks = self._chunk(text)\n        for chunk in chunks:\n            enriched = self._enrich(chunk)\n            self.results.append({\n                'source': self.current_doc,\n                'text': enriched\n            })\n\n    def _chunk(self, text):\n        return [text[i:i+500] for i in range(0, len(text), 400)]\n\n    def _enrich(self, chunk):\n        import time; time.sleep(0.01)  # simulate work\n        return chunk.upper()\n\nprocessor = ChunkProcessor()\ndocs = [(f'doc_{i}.txt', f'Content of document {i}. ' * 50) for i in range(10)]\n\nwith ThreadPoolExecutor(max_workers=4) as pool:\n    for path, text in docs:\n        pool.submit(processor.process_document, path, text)\n\nfor r in processor.results[:5]:\n    print(f\"{r['source']}: {r['text'][:50]}\")\n```\n\nWhy do chunks get attributed to the wrong document? Fix it.",
+   "expected_keywords": ["thread", "race", "condition", "current_doc", "shared", "state", "local", "parameter", "concurrent"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "debug_multi_005", "category": "multi_file_debug", "difficulty": "expert",
+   "question": "Memory keeps growing during batch embedding. The embedder processes 100K chunks but OOMs at 40K. Find the memory leak.\n\n```python\nimport numpy as np\n\nclass BatchEmbedder:\n    def __init__(self, batch_size=256):\n        self.batch_size = batch_size\n        self.all_embeddings = []\n        self._cache = {}\n\n    def embed_batch(self, texts):\n        results = []\n        for text in texts:\n            if text in self._cache:\n                results.append(self._cache[text])\n            else:\n                vec = self._fake_embed(text)\n                self._cache[text] = vec\n                results.append(vec)\n        return np.array(results)\n\n    def process_corpus(self, chunks):\n        for i in range(0, len(chunks), self.batch_size):\n            batch = chunks[i:i+self.batch_size]\n            texts = [c['text'] for c in batch]\n            vecs = self.embed_batch(texts)\n            self.all_embeddings.append(vecs)\n            if (i // self.batch_size) % 100 == 0:\n                print(f'Processed {i+len(batch)} chunks, cache size: {len(self._cache)}')\n        return np.vstack(self.all_embeddings)\n\n    def _fake_embed(self, text):\n        np.random.seed(hash(text) % 2**32)\n        v = np.random.randn(768).astype(np.float32)\n        return v / np.linalg.norm(v)\n```\n\nWhy does this OOM? There are two memory problems. Find both and explain the fix.",
+   "expected_keywords": ["cache", "unbounded", "all_embeddings", "memory", "clear", "flush", "disk", "grow", "accumulate"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "review_001", "category": "code_review", "difficulty": "hard",
+   "question": "Review this code for bugs, security issues, and performance problems. List every issue you find.\n\n```python\nimport sqlite3\nimport json\nimport os\n\ndef search_entities(query, db_path='entities.db'):\n    conn = sqlite3.connect(db_path)\n    cursor = conn.cursor()\n    sql = f\"SELECT * FROM entities WHERE name LIKE '%{query}%' OR description LIKE '%{query}%'\"\n    cursor.execute(sql)\n    results = cursor.fetchall()\n    return json.dumps(results)\n\ndef save_chunk(chunk_text, metadata, output_dir):\n    filename = metadata.get('source', 'unknown') + '.json'\n    path = os.path.join(output_dir, filename)\n    with open(path, 'w') as f:\n        json.dump({'text': chunk_text, 'meta': metadata}, f)\n\ndef process_batch(items):\n    results = []\n    for item in items:\n        try:\n            result = transform(item)\n            results.append(result)\n        except:\n            pass\n    return results\n\ndef transform(item):\n    return eval(item['formula'])\n```\n\nFind ALL bugs, security vulnerabilities, and quality issues.",
+   "expected_keywords": ["SQL", "injection", "eval", "dangerous", "except", "bare", "connection", "close", "path", "traversal"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.5, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.2}},
+
+  {"id": "review_002", "category": "code_review", "difficulty": "expert",
+   "question": "Review this async pipeline for correctness, race conditions, and resource leaks.\n\n```python\nimport asyncio\nimport aiohttp\n\nclass AsyncRetriever:\n    def __init__(self, endpoints):\n        self.endpoints = endpoints\n        self.session = None\n        self.results = []\n\n    async def fetch_all(self, query):\n        self.session = aiohttp.ClientSession()\n        tasks = [self._fetch(ep, query) for ep in self.endpoints]\n        await asyncio.gather(*tasks, return_exceptions=True)\n        return self.results\n\n    async def _fetch(self, endpoint, query):\n        async with self.session.get(f'{endpoint}/search?q={query}') as resp:\n            data = await resp.json()\n            self.results.extend(data['hits'])\n\n    async def close(self):\n        if self.session:\n            await self.session.close()\n\nretriever = AsyncRetriever(['http://a:8080', 'http://b:8080', 'http://c:8080'])\nresults = asyncio.run(retriever.fetch_all('test query'))\nprint(f'Found {len(results)} results')\n```\n\nFind ALL issues: resource management, error handling, thread safety, query encoding, session lifecycle.",
+   "expected_keywords": ["session", "close", "context", "manager", "url", "encode", "gather", "exception", "results", "thread"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.5, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.2}},
+
+  {"id": "ambig_001", "category": "ambiguous_requirements", "difficulty": "hard",
+   "question": "A user says: 'Make the search faster.' The current search function takes 2-5 seconds per query on a 10 million chunk corpus with FAISS IVF index (nlist=1024, nprobe=32) and FlashRank reranker processing top 50 candidates. Write code that makes it faster. You must identify what's likely slow and implement a specific optimization, not just suggest approaches.",
+   "expected_keywords": ["nprobe", "batch", "cache", "reduce", "candidates", "rerank", "async", "precompute", "index", "profile"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "ambig_002", "category": "ambiguous_requirements", "difficulty": "expert",
+   "question": "A colleague says: 'The chunking is wrong for tables. Fix it.' You know the chunker uses 1200-char fixed-size windows with 200-char overlap. Tables in source documents are TSV/CSV formatted text. Write a chunker modification that handles tables correctly — keeping table rows together and preserving headers.",
+   "expected_keywords": ["table", "row", "header", "split", "detect", "preserve", "boundary", "column", "newline", "context"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.4, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.1}},
+
+  {"id": "arch_001", "category": "architecture_decision", "difficulty": "expert",
+   "question": "You have a RAG system serving 50 concurrent users. The embedding model (nomic-embed-text, 768-dim) runs on a single GPU with 24GB VRAM. Query latency spikes from 200ms to 3 seconds under load. The GPU is at 95% utilization. You have a second identical GPU available. Design the solution: should you (a) replicate the model to GPU 2, (b) batch requests across both GPUs, (c) move embeddings to CPU + ONNX, (d) add an embedding cache, or (e) something else? Write the implementation for your chosen approach with actual code. Justify your choice with performance math.",
+   "expected_keywords": ["cache", "batch", "queue", "latency", "throughput", "GPU", "replicate", "hash", "concurrent", "LRU"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.1, "cites_source": 0.2}},
+
+  {"id": "arch_002", "category": "architecture_decision", "difficulty": "expert",
+   "question": "Your document corpus has 50% duplicate content (same document saved as .docx and .pdf). Your RAG returns the same answer twice from different source files. Design and implement a deduplication strategy that works at both ingestion time and query time. Consider: exact duplicates, near-duplicates (formatting differences), and cross-format duplicates. Write working code for the ingestion-time dedup with MinHash for near-duplicate detection.",
+   "expected_keywords": ["MinHash", "hash", "jaccard", "signature", "shingle", "threshold", "dedup", "band", "bucket", "LSH"],
+   "expected_imports": ["import hashlib"],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.3, "has_imports": 0.1, "is_runnable": 0.2, "cites_source": 0.1}},
+
+  {"id": "reason_001", "category": "multi_step_reasoning", "difficulty": "hard",
+   "question": "A user reports: 'When I search for part failures at Site Alpha, I get results about Site Beta.' Debug this logically without running any code. The system uses: (1) embedding search with nomic-embed-text, (2) BM25 keyword search, (3) RRF fusion of both, (4) FlashRank reranking. The BM25 results are correct (Site Alpha only) but the final results include Site Beta. Where in the pipeline is the contamination happening and why?",
+   "expected_keywords": ["embedding", "semantic", "similar", "BM25", "correct", "vector", "fusion", "weight", "reranker", "contamination"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "reason_002", "category": "multi_step_reasoning", "difficulty": "expert",
+   "question": "You're getting 85% retrieval accuracy on your eval set. Analysis shows: semantic search alone gets 78%, BM25 alone gets 72%, but fusion gets 85%. However, on a NEW eval set with different question styles, fusion drops to 65% while semantic stays at 76% and BM25 drops to 45%. Explain this phenomenon. What changed? What would you investigate first? Propose a specific hypothesis and how to test it.",
+   "expected_keywords": ["distribution", "shift", "keyword", "semantic", "fusion", "weight", "eval", "overfit", "generalize", "bias"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "reason_003", "category": "multi_step_reasoning", "difficulty": "expert",
+   "question": "Your QLoRA fine-tune of Qwen3.6-27B improved eval scores from 85% to 92% on your training-adjacent eval set. But when deployed, users report WORSE answers than before fine-tuning. The model now gives very specific but sometimes wrong answers, whereas before it gave more hedged but generally correct answers. Diagnose what went wrong and propose a fix. Consider: training data quality, eval set contamination, confidence calibration, and distribution shift.",
+   "expected_keywords": ["overfit", "confident", "calibration", "distribution", "contamination", "eval", "training", "diverse", "regularization", "temperature"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}}
+]

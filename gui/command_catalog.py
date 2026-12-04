@@ -20,6 +20,9 @@ _DIRECTORY_FIELDS = {
     "eval_dir",
 }
 _FILE_FIELDS = {"file_path", "benchmark"}
+# Not offered in the window: running `gui` from the GUI opened a second GUI
+# as a captured child of the first.
+_GUI_EXCLUDED = {"gui"}
 
 
 @dataclass(frozen=True)
@@ -53,7 +56,7 @@ class CommandSpec:
     launch_mode: str = "capture"
 
 
-def build_command_catalog(root: click.BaseCommand) -> list[CommandSpec]:
+def build_command_catalog(root: click.Command) -> list[CommandSpec]:
     """Collect executable leaf commands from the Click tree."""
     specs: list[CommandSpec] = []
     _walk_commands(root, (), specs)
@@ -82,14 +85,25 @@ def build_cli_args(
         args.append("--mock")
 
     args.extend(spec.path)
+    option_args: list[str] = []
+    positional_args: list[str] = []
+    ordered: list[str] = []
     for param in spec.params:
         raw_value = command_values.get(param.name, param.default)
-        args.extend(_build_param_args(param, raw_value))
-    return args
+        part = _build_param_args(param, raw_value)
+        (positional_args if param.is_argument else option_args).extend(part)
+        ordered.extend(part)
+    if any(str(value).startswith("-") for value in positional_args):
+        # A question or task that starts with "-" was parsed as an option
+        # ("No such option: --mock: what does this flag do?").
+        args.extend([*option_args, "--", *positional_args])
+    else:
+        args.extend(ordered)
+    return [str(arg) for arg in args]
 
 
 def _walk_commands(
-    command: click.BaseCommand,
+    command: click.Command,
     prefix: tuple[str, ...],
     out: list[CommandSpec],
 ) -> None:
@@ -99,6 +113,8 @@ def _walk_commands(
         return
 
     command_id = ".".join(prefix)
+    if command_id in _GUI_EXCLUDED:
+        return
     display_name = " / ".join(part.replace("-", " ").title() for part in prefix)
     help_text = (command.help or command.short_help or "").strip()
     out.append(

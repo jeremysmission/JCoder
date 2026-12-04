@@ -65,6 +65,21 @@ class ImprovementFlywheel:
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self._revolution_count = self._load_revolution_count()
+        # Learning stores to ask "what is new since the last revolution"
+        # ({collect_whats_new argument: store}); None = the agent's stores
+        # that exist on disk.
+        self.whats_new_stores: Optional[Dict[str, Any]] = None
+
+    def last_revolution_at(self) -> Optional[float]:
+        """Epoch seconds of the last finished revolution (None before the
+        first, or for a meta.json written before this was recorded)."""
+        meta_path = self.log_dir / "meta.json"
+        try:
+            with open(meta_path) as f:
+                stamp = json.load(f).get("last_run_at")
+        except (OSError, ValueError):
+            return None
+        return float(stamp) if isinstance(stamp, (int, float)) else None
 
     def _load_revolution_count(self) -> int:
         meta_path = self.log_dir / "meta.json"
@@ -79,6 +94,7 @@ class ImprovementFlywheel:
             json.dump({
                 "revolutions": self._revolution_count,
                 "last_run": datetime.now().isoformat(),
+                "last_run_at": time.time(),
             }, f, indent=2)
 
     def revolve(self) -> Dict[str, Any]:
@@ -134,9 +150,17 @@ class ImprovementFlywheel:
         report["reeval_score"] = reeval.get("overall_score", 0)
 
         # Step 6: Compute delta and acceleration
-        baseline_score = diagnosis.get("success_rate", 0)
+        # Both sides must be the same metric.  "success_rate" is the share
+        # of questions scoring >= 0.5; the re-eval reports the mean score.
+        baseline_score = diagnosis.get("overall_score")
         reeval_score = reeval.get("overall_score", 0)
-        delta = reeval_score - baseline_score
+        if baseline_score is None or "error" in reeval:
+            # One of the two evals did not run, so nothing was measured;
+            # reporting the other side's score as a delta would be noise.
+            baseline_score = baseline_score or 0
+            delta = 0.0
+        else:
+            delta = reeval_score - baseline_score
 
         # Load previous deltas to compute acceleration
         prev_deltas = self._load_previous_deltas()
@@ -239,11 +263,27 @@ class ImprovementFlywheel:
             if baseline_path.exists():
                 with open(baseline_path) as f:
                     baseline = json.load(f)
+                # What the learning stores recorded since the last
+                # revolution is studied first, then the weakest eval
+                # questions.
+                from scripts.learning_cycle import whats_new_for_cycle
+                since = self.last_revolution_at()
+                digest, recent = whats_new_for_cycle(
+                    since, stores=self.whats_new_stores)
+                if digest:
+                    with open(rev_dir / "whats_new.txt", "w", encoding="utf-8") as f:
+                        f.write(digest + "\n")
                 queries = generate_study_queries(
                     baseline, self.eval_set_path, n_queries=20,
+                    recent_queries=recent,
                 )
                 result = run_study_engine(queries, self.index_dir)
-                return {"queries_studied": len(queries), "result": result}
+                return {
+                    "queries_studied": len(queries),
+                    "new_since_last_revolution": sum(
+                        1 for q in queries if q.get("category") == "recent"),
+                    "result": result,
+                }
         except Exception as exc:
             log.warning("Study failed: %s", exc)
         return {"queries_studied": 0}
@@ -258,7 +298,7 @@ class ImprovementFlywheel:
             )
         except Exception as exc:
             log.warning("Re-evaluation failed: %s", exc)
-            return {"overall_score": 0}
+            return {"overall_score": 0, "error": str(exc)}
 
     def _load_previous_deltas(self) -> List[float]:
         """Load delta history from previous revolutions."""

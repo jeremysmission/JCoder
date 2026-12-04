@@ -292,23 +292,158 @@ class DocumentChunker:
         # Hard cut
         return end
 
+    # -- Table-aware helpers ------------------------------------------------
+
+    @staticmethod
+    def _is_table_row(line: str) -> bool:
+        """Detect CSV/TSV rows: line contains tabs or 2+ commas."""
+        return "\t" in line or line.count(",") >= 2
+
+    @staticmethod
+    def _detect_table_blocks(text: str):
+        """Yield (start_offset, end_offset) for contiguous table regions.
+
+        A table block is 3+ consecutive lines that look like delimited rows.
+        """
+        lines = text.split("\n")
+        offset = 0
+        run_start = None
+        run_count = 0
+
+        for i, line in enumerate(lines):
+            line_start = offset
+            offset += len(line) + 1  # +1 for the newline
+
+            if DocumentChunker._is_table_row(line):
+                if run_start is None:
+                    run_start = line_start
+                run_count += 1
+            else:
+                if run_count >= 3:
+                    yield (run_start, offset - len(line) - 1)
+                run_start = None
+                run_count = 0
+
+        # Trailing table at end of text
+        if run_count >= 3:
+            yield (run_start, offset - 1)
+
+    def _chunk_table(self, rows_text: str, file_path: str,
+                     heading: str, chunker) -> List[Dict]:
+        """Chunk a table block preserving row boundaries and repeating headers.
+
+        Strategy:
+          - First row is treated as the header row.
+          - Pack as many complete rows as fit in chunk_size.
+          - Each chunk gets the header prepended so retrieval always has schema.
+          - Overlap is row-based: repeat the last *overlap_rows* rows from the
+            previous chunk (default 2, tuned from char overlap).
+        """
+        lines = rows_text.split("\n")
+        # Strip empty trailing lines
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if not lines:
+            return []
+
+        header = lines[0]
+        data_rows = lines[1:]
+        if not data_rows:
+            # Header-only table, emit as single chunk
+            ct = f"[TABLE] {heading}\n{header}" if heading else f"[TABLE]\n{header}"
+            chunk = chunker._make_chunk(ct, file_path)
+            chunk["chunk_strategy"] = "hybridrag_table"
+            return [chunk]
+
+        overlap_rows = max(1, self.overlap // max(1, len(header)))
+        overlap_rows = min(overlap_rows, 3)  # cap at 3 rows
+
+        chunks = []
+        idx = 0
+        while idx < len(data_rows):
+            batch = []
+            budget = self.chunk_size - len(header) - 40  # room for tags
+            for j in range(idx, len(data_rows)):
+                row = data_rows[j]
+                row_cost = len(row) + 1
+                if budget - row_cost < 0 and batch:
+                    break
+                batch.append(row)
+                budget -= row_cost
+
+            body = "\n".join(batch)
+            prefix = f"[TABLE] {heading}" if heading else "[TABLE]"
+            ct = f"{prefix}\n{header}\n{body}"
+
+            chunk = chunker._make_chunk(ct, file_path)
+            chunk["chunk_strategy"] = "hybridrag_table"
+            chunks.append(chunk)
+
+            # Advance past the rows we just emitted, minus overlap
+            idx += max(len(batch) - overlap_rows, 1)
+
+        return chunks
+
+    # -- Main entry --------------------------------------------------------
+
     def chunk_text(self, text: str, file_path: str) -> List[Dict]:
-        """Split document text into overlapping chunks with heading context."""
+        """Split document text into overlapping chunks with heading context.
+
+        Table regions (CSV/TSV) are detected and chunked row-aware so that
+        rows are never split mid-line and header rows are repeated in every
+        chunk for schema preservation.
+        """
         if not text or not text.strip():
+            return []
+
+        # Identify table regions so we can handle them specially
+        table_blocks = list(self._detect_table_blocks(text))
+
+        chunks = []
+        chunker = Chunker(max_chars=self.chunk_size)
+        pos = 0
+
+        for tbl_start, tbl_end in table_blocks:
+            # Chunk any prose before this table
+            if pos < tbl_start:
+                chunks.extend(
+                    self._chunk_prose(text[pos:tbl_start], pos, text,
+                                     file_path, chunker)
+                )
+            # Chunk the table block
+            heading = self._find_nearest_heading(text, tbl_start)
+            chunks.extend(
+                self._chunk_table(text[tbl_start:tbl_end], file_path,
+                                  heading, chunker)
+            )
+            pos = tbl_end
+
+        # Chunk any remaining prose after the last table
+        if pos < len(text):
+            chunks.extend(
+                self._chunk_prose(text[pos:], pos, text, file_path, chunker)
+            )
+
+        return chunks
+
+    def _chunk_prose(self, prose: str, global_offset: int,
+                     full_text: str, file_path: str, chunker) -> List[Dict]:
+        """Original 1200/200 algorithm for non-table text."""
+        if not prose.strip():
             return []
 
         chunks = []
         start = 0
-        chunker = Chunker(max_chars=self.chunk_size)
 
-        while start < len(text):
-            end = min(start + self.chunk_size, len(text))
-            end = self._find_break_point(text, start, end)
+        while start < len(prose):
+            end = min(start + self.chunk_size, len(prose))
+            end = self._find_break_point(prose, start, end)
 
-            chunk_text = text[start:end].strip()
+            chunk_text = prose[start:end].strip()
             if chunk_text:
-                # Prepend section heading for context
-                heading = self._find_nearest_heading(text, start)
+                heading = self._find_nearest_heading(
+                    full_text, global_offset + start
+                )
                 if heading:
                     chunk_text = f"[SECTION] {heading}\n{chunk_text}"
 
@@ -316,7 +451,6 @@ class DocumentChunker:
                 chunk["chunk_strategy"] = "hybridrag_document"
                 chunks.append(chunk)
 
-            # Advance with overlap
             new_start = max(end - self.overlap, start + 1)
             start = new_start
 

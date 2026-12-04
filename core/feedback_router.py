@@ -22,6 +22,7 @@ these boundary cases for all downstream consumers.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -136,28 +137,57 @@ class FeedbackRouter:
         }
 
 
-def create_default_router() -> FeedbackRouter:
+def create_default_router(
+    experience_store: Optional[Any] = None,
+    strategy_db: Optional[str] = None,
+    log_dir: Optional[str] = None,
+) -> FeedbackRouter:
     """Create a FeedbackRouter with standard JCoder consumers wired in.
 
     Connects:
-    - Experience Replay (store successful trajectories)
+    - Experience Replay (successes as examples, failures as warnings)
     - Strategy Evolver (record strategy outcomes)
-    - Prompt candidate scoring (feed eval traces to prompt evolver)
+
+    ``experience_store`` is the store to feed -- the agent passes its own,
+    so the router and the agent write to (and read from) the same replay
+    database.  Without it, and without ``strategy_db`` / ``log_dir``, the
+    old working-directory-relative locations are used.
     """
-    router = FeedbackRouter()
+    router = FeedbackRouter(log_dir) if log_dir else FeedbackRouter()
 
     # Consumer 1: Experience Replay
     try:
         from core.experience_replay import ExperienceStore
-        store = ExperienceStore("_experience/agent_replay.db")
+        store = experience_store
+        if store is None:
+            store = ExperienceStore("_experience/agent_replay.db")
 
         def _feed_experience(outcome: Outcome) -> None:
+            exp_id = hashlib.sha256(
+                f"{outcome.source}:{outcome.query}:{outcome.timestamp}".encode()
+            ).hexdigest()[:12]
+            source_files = outcome.metadata.get("source_files", [])
             if outcome.is_success:
-                store.add(
+                store.store(
+                    exp_id=exp_id,
                     query=outcome.query,
                     answer=outcome.answer,
-                    source_files=outcome.metadata.get("source_files", []),
+                    source_files=source_files,
                     confidence=outcome.score,
+                )
+                return
+            # A failure with something to learn from (the wrong answer or
+            # the error) is recorded as a failure.  It used to be dropped,
+            # so the loop only ever saw what had already gone right.
+            what_went_wrong = (outcome.error or outcome.answer or "").strip()
+            if what_went_wrong:
+                store.store(
+                    exp_id=exp_id,
+                    query=outcome.query,
+                    answer=what_went_wrong,
+                    source_files=source_files,
+                    confidence=outcome.score,
+                    negative=True,
                 )
 
         router.register("experience_replay", _feed_experience)
@@ -167,7 +197,7 @@ def create_default_router() -> FeedbackRouter:
     # Consumer 2: Strategy Evolver
     try:
         from core.strategy_evolver import StrategyEvolver
-        evolver = StrategyEvolver()
+        evolver = StrategyEvolver(strategy_db) if strategy_db else StrategyEvolver()
 
         def _feed_strategy(outcome: Outcome) -> None:
             strategy_id = outcome.metadata.get("strategy_id")

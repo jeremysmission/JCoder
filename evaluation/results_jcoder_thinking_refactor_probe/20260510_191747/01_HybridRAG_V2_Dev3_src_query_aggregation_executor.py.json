@@ -1,0 +1,40 @@
+{
+  "target": {
+    "repo_name": "HybridRAG_V2_Dev3",
+    "repo_root": "C:\\HybridRAG_V2_Dev3",
+    "rel_path": "src\\query\\aggregation_executor.py",
+    "path": "C:\\HybridRAG_V2_Dev3\\src\\query\\aggregation_executor.py"
+  },
+  "context": {
+    "mode": "segmented",
+    "truncated": true,
+    "comments_count": 0,
+    "outline": "classes=4 functions=143 comments=0 chars=184469\nClasses:\n  - AliasTables: lines 169-241\n  - AggregationResult: lines 244-274\n  - AggregationExecutor: lines 276-721\n  - CrossSubstrateExecutor: lines 902-2277\nHighest-complexity functions:\n  - execute: lines 476-565, complexity_score=490\n  - _exec_program_health_dashboard: lines 2150-2236, complexity_score=431\n  - _exec_parts_replaced_rollup_handoff: lines 1327-1412, complexity_score=406\n  - _cross_domain_site_row: lines 1623-1683, complexity_score=397\n  - _build_price_summary_indexes: lines 1911-1957, complexity_score=375\n  - _program_portfolio_row: lines 2051-2098, complexity_score=336\n  - _exec_vendor_performance_for_installed_parts: lines 1194-1246, complexity_score=309\n  - _exec_site_burden_risk: lines 1784-1833, complexity_score=226\n  - _exec_program_portfolio_rollup: lines 2100-2148, complexity_score=209\n  - _execute_parts_replaced_count: lines 331-373, complexity_score=187\n  - _render_top_n: lines 616-646, complexity_score=183\n  - _exec_cost_per_failure: lines 1111-1148, complexity_score=182\n  - parse_year_range: lines 115-160, complexity_score=182\n  - _exec_shipment_status: lines 1279-1310, complexity_score=176\n  - detect_cross_substrate_intent: lines 865-900, complexity_score=172\n  - _select_price_summary: lines 1959-1989, complexity_score=159\n  - load: lines 176-205, complexity_score=150\n  - try_execute: lines 286-317, complexity_score=144\n  - _exec_cross_domain_system_compare: lines 1753-1782, complexity_score=134\n  - _query_pricing_evidence: lines 2012-2030, complexity_score=131\n  - _render_per_year: lines 648-674, complexity_score=123\n  - _execute_per_site_breakdown: lines 409-443, complexity_score=123\n  - _validate_failure_attach_path: lines 966-989, complexity_score=120\n  - _exec_shipments_for_site: lines 1248-1262, complexity_score=119\n  - _exec_cross_domain_site_summary: lines 1704-1725, complexity_score=110\n  - _exec_cross_domain_top_sites: lines 1727-1751, complexity_score=105\n  - __post_init__: lines 256-271, complexity_score=104\n  - _query_failure_evidence: lines 1991-2010, complexity_score=100\n  - _detect_unresolved_site_reference: lines 739-760, complexity_score=94\n  - _shipment_rollups: lines 1554-1580, complexity_score=91"
+  },
+  "first": {
+    "stats": {
+      "elapsed_s": 159.733,
+      "prompt_tokens": 12806,
+      "eval_tokens": 4096,
+      "total_duration_ns": 157440827300,
+      "eval_duration_ns": 133983051400
+    },
+    "grade": {
+      "has_patch_section": true,
+      "has_tests_section": false,
+      "mentions_behavior_preservation": true,
+      "mentions_risk": false,
+      "has_unified_diff_markers": true,
+      "commentary_update_detected": false,
+      "context_mode": "segmented",
+      "source_comments_count": 0,
+      "contains_think_tag": false
+    },
+    "answer": "VERDICT:\nThe `_exec_program_health_dashboard` function mixes alias resolution, portfolio row computation, health grading, and markdown rendering in one 87-line method. The alias resolution loop is O(systems × aliases) because it rebuilds the alias list on every iteration. Extracting the reverse-alias map and the health-grade policy into helpers preserves behavior while making the loop O(systems) and isolating grading policy for testing.\n\nPATCH:\n```diff\n--- a/src/query/aggregation_executor.py\n+++ b/src/query/aggregation_executor.py\n@@ -2147,6 +2147,28 @@\n         return AggregationResult(tier=tier, query=query, parsed_params={'intent': 'program_portfolio_rollup', 'year_from': year_from, 'year_to': year_to, 'systems': [r['system'] for r in portfolio_rows], 'system_count': system_count}, ranked_rows=[{k: v for k, v in r.items() if k not in {'coverage_gaps', 'tier'}} for r in portfolio_rows], per_year_rows={}, evidence_by_part={}, substrate_coverage={'systems_compared': system_count, 'has_coverage_gaps': any_gaps}, context_text='\\n'.join(lines), sources=self._distinct_source_paths(self._failure_conn, \"SELECT DISTINCT source_path FROM failure_events WHERE event_year >= ? AND event_year <= ? AND TRIM(COALESCE(source_path, '')) != '' ORDER BY source_path ASC LIMIT ?\", [int(year_from), int(year_to)], limit=20), message=message)\n \n+    def _resolve_system_canonical(self, discovered_systems: list[str], aliases: AliasTables) -> dict[str, str]:\n+        reverse: dict[str, str] = {}\n+        for canon_name, alias_list in aliases.system_to_aliases.items():\n+            for alias in alias_list:\n+                reverse[alias.upper()] = canon_name\n+        return {sys_upper: reverse.get(sys_upper, '') for sys_upper in discovered_systems}\n+\n+    def _compute_health_grade(self, installed_qty: float, concerns: list[str]) -> str:\n+        if installed_qty == 0:\n+            return 'F'\n+        if not concerns:\n+            return 'A'\n+        if len(concerns) == 1:\n+            return 'B'\n+        return 'C'\n+\n     def _exec_program_health_dashboard(self, query: str) -> AggregationResult | None:\n         if not self._failure_conn:\n             return self._substrate_missing('program_health_dashboard', 'failure_events')\n@@ -2160,15 +2182,10 @@\n             return self._red_result(query, 'program_health_dashboard', f'no systems found in failure_events for {year_from}-{year_to}')\n         aliases = self._load_aliases()\n+        system_canonical_map = self._resolve_system_canonical(discovered_systems, aliases)\n         health_rows: list[dict[str, Any]] = []\n         seen_labels: set[str] = set()\n         for sys_upper in discovered_systems:\n-            canon = ''\n-            for canon_name, alias_list in aliases.system_to_aliases.items():\n-                if sys_upper in [a.upper() for a in alias_list]:\n-                    canon = canon_name\n-                    break\n+            canon = system_canonical_map.get(sys_upper, '')\n             label = canon if canon else sys_upper.lower()\n             if label in seen_labels:\n                 continue\n@@ -2199,14 +2216,7 @@\n             concerns: list[str] = []\n             if failure_rate > 0.3:\n                 concerns.append(f'failure_rate={failure_rate:.2f}')\n             if avg_lead_time is not None and avg_lead_time > 90:\n                 concerns.append(f'avg_lead_time={avg_lead_time"
+  },
+  "commentary_followup": {
+    "stats": {},
+    "grade": {},
+    "answer": ""
+  }
+}

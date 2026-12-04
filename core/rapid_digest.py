@@ -35,9 +35,42 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, describe_time, is_since
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
+from core.sqlite_owner import ClosingConnection
 
 logger = logging.getLogger(__name__)
+
+# Models decorate structured replies ("**CATEGORY:** x", "1. claim", "* idea").
+_NUMBER_RE = re.compile(r"(-?\d*\.?\d+)(?:\s*/\s*(\d*\.?\d+))?")
+_BULLET_RE = re.compile(r"(?:[-*•]|\d+[.)])\s+(.*)")
+_FENCE_RE = re.compile(r"```[\w+-]*[ \t]*\n(.*?)```", re.DOTALL)
+
+
+def _answer_text(raw: Any) -> str:
+    """Model reply without inline reasoning (non-strings become empty)."""
+    return strip_reasoning(raw) if isinstance(raw, str) else ""
+
+
+# "**CLAIMS:**", "**Relevance**: 0.8", "## METHOD:" -> the bare "KEY:" form.
+_MD_KEY_RE = re.compile(
+    r"^(?:#+\s*(?:\*\*|__)?([A-Za-z_]+)(?:\*\*|__)?:(?:\*\*|__)?"
+    r"|(?:\*\*|__)([A-Za-z_]+)(?::(?:\*\*|__)|(?:\*\*|__):))\s*"
+)
+_LIST_MARK_RE = re.compile(r"^(?:[-•]|\*(?!\*)|\d+[.)])\s+")
+
+
+def _plain_line(line: str) -> str:
+    """A reply line with a markdown-decorated section key made plain.
+
+    Only the leading key is rewritten; the rest of the line (which may be
+    code such as ``x**2`` or ``__init__``) is left untouched.
+    """
+    return _MD_KEY_RE.sub(
+        lambda m: (m.group(1) or m.group(2)) + ": ", line.strip(), count=1,
+    ).strip()
 
 
 @dataclass
@@ -120,7 +153,7 @@ _EXTRACT_PROMPT = (
 
 _SYNTHESIZE_PROMPT = (
     "Given this paper's method, generate actionable implementation ideas "
-    "for a LOCAL code RAG system (Python + SQLite + Ollama LLM).\n\n"
+    "for a LOCAL code RAG system (Python + SQLite + a local LLM server).\n\n"
     "Paper: {title}\n"
     "Method: {method}\n"
     "Results: {results}\n\n"
@@ -169,14 +202,20 @@ class RapidDigester:
         self,
         runtime: Runtime,
         db_path: str = "_digests/digest.db",
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
         self.runtime = runtime
+        # How much ``top_actionable`` favours recently digested papers.
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -350,6 +389,13 @@ class RapidDigester:
                 temperature=0.2,
                 max_tokens=2048,
             )
+            # Keep only the code: reasoning and prose around a fenced block
+            # would otherwise supply the class name and land in the .py file.
+            if isinstance(code, str):
+                code = strip_reasoning(code)
+                blocks = _FENCE_RE.findall(code)
+                if blocks:
+                    code = "\n\n".join(b.strip("\n") for b in blocks) + "\n"
 
             # Extract class name
             class_match = re.search(r"class\s+(\w+)", code)
@@ -447,19 +493,27 @@ class RapidDigester:
         relevance = 0.0
         summary = ""
 
-        for line in raw.split("\n"):
-            line = line.strip()
-            if line.startswith("CATEGORY:"):
-                cat = line.split(":", 1)[1].strip().lower()
+        for line in _answer_text(raw).split("\n"):
+            line = _plain_line(_LIST_MARK_RE.sub("", line.strip()))
+            key, _, value = line.partition(":")
+            key = key.strip().upper()
+            value = value.strip()
+            if key == "CATEGORY":
+                word = re.search(r"[a-z]+", value.lower())
+                cat = word.group(0) if word else ""
                 if cat in ("breakthrough", "incremental", "survey", "skip"):
                     category = cat
-            elif line.startswith("RELEVANCE:"):
-                try:
-                    relevance = float(line.split(":", 1)[1].strip())
-                except ValueError:
+            elif key == "RELEVANCE":
+                number = _NUMBER_RE.search(value)
+                if number:
+                    relevance = float(number.group(1))
+                    if number.group(2) and float(number.group(2)) > 0:
+                        relevance /= float(number.group(2))  # "8/10"
+                    relevance = max(0.0, min(1.0, relevance))
+                else:
                     logger.debug("Non-numeric RELEVANCE value in triage response")
-            elif line.startswith("SUMMARY:"):
-                summary = line.split(":", 1)[1].strip()
+            elif key == "SUMMARY":
+                summary = value
 
         return category, relevance, summary
 
@@ -471,11 +525,12 @@ class RapidDigester:
             "limits": [], "code": False, "code_url": "",
         }
 
-        lines = raw.split("\n")
+        lines = _answer_text(raw).split("\n")
         current_section = ""
 
         for line in lines:
-            line = line.strip()
+            line = _plain_line(line)
+            bullet = _BULLET_RE.match(line)
             if line.startswith("CLAIMS:"):
                 current_section = "claims"
             elif line.startswith("METHOD:"):
@@ -493,10 +548,10 @@ class RapidDigester:
                 url = line.split(":", 1)[1].strip()
                 if url and url != "none":
                     result["code_url"] = url
-            elif line.startswith("- ") and current_section == "claims":
-                result["claims"].append(line[2:].strip())
-            elif line.startswith("- ") and current_section == "limits":
-                result["limits"].append(line[2:].strip())
+            elif bullet and current_section == "claims":
+                result["claims"].append(bullet.group(1).strip())
+            elif bullet and current_section == "limits":
+                result["limits"].append(bullet.group(1).strip())
             elif current_section == "method" and line:
                 result["method"] += " " + line
 
@@ -509,12 +564,13 @@ class RapidDigester:
             "ideas": [], "sketch": "", "connects": [],
         }
 
-        lines = raw.split("\n")
+        lines = _answer_text(raw).split("\n")
         current_section = ""
         sketch_lines = []
 
         for line in lines:
-            stripped = line.strip()
+            stripped = _plain_line(line)
+            bullet = _BULLET_RE.match(stripped)
             if stripped.startswith("IDEAS:"):
                 current_section = "ideas"
             elif stripped.startswith("SKETCH:"):
@@ -529,8 +585,8 @@ class RapidDigester:
                     result["connects"] = [
                         c.strip() for c in rest.split(",")
                     ]
-            elif stripped.startswith("- ") and current_section == "ideas":
-                result["ideas"].append(stripped[2:].strip())
+            elif bullet and current_section == "ideas":
+                result["ideas"].append(bullet.group(1).strip())
             elif current_section == "sketch" and stripped:
                 sketch_lines.append(line)  # preserve indentation
 
@@ -571,26 +627,38 @@ class RapidDigester:
                 exc_info=True,
             )
 
-    def top_actionable(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Return most actionable digested papers."""
+    def top_actionable(self, limit: int = 10,
+                       since: Any = None) -> List[Dict[str, Any]]:
+        """Return most actionable digested papers.
+
+        Relevance scaled by how recently the paper was digested
+        (``self.recency``), so new findings come before equally relevant
+        old ones; ``digested_at`` / ``digested`` show when.  ``since``
+        (epoch seconds or ISO time) keeps only papers digested from that
+        time on -- what is new since the last cycle.
+        """
         with self._connect() as conn:
-            cur = conn.execute(
+            rows = conn.execute(
                 "SELECT title, category, relevance, triage_summary, "
-                "novel_method, actionable_ideas_json, source_url "
+                "novel_method, actionable_ideas_json, source_url, "
+                "digested_at "
                 "FROM digests WHERE category != 'skip' "
-                "ORDER BY relevance DESC LIMIT ?",
-                (limit,),
-            )
-            return [
-                {
-                    "title": r[0], "category": r[1],
-                    "relevance": r[2], "summary": r[3],
-                    "method": r[4][:200],
-                    "ideas": json.loads(r[5]) if r[5] else [],
-                    "url": r[6],
-                }
-                for r in cur.fetchall()
-            ]
+                "ORDER BY relevance DESC"
+            ).fetchall()
+        rows = [r for r in rows if is_since(r[7], since)]
+        ranked = self.recency.rerank(
+            rows, score_of=lambda r: r[2] or 0.0, time_of=lambda r: r[7])
+        return [
+            {
+                "title": r[0], "category": r[1],
+                "relevance": r[2], "summary": r[3],
+                "method": (r[4] or "")[:200],
+                "ideas": json.loads(r[5]) if r[5] else [],
+                "url": r[6],
+                "digested_at": r[7], "digested": describe_time(r[7]),
+            }
+            for _score, r in ranked[:max(0, limit)]
+        ]
 
     def stats(self) -> Dict[str, Any]:
         with self._connect() as conn:

@@ -30,6 +30,14 @@ DARK = {
     "gray": "#a0a0a0",
     "scrollbar_bg": "#3c3c3c",
     "scrollbar_fg": "#666666",
+    # Semantic names.  gui/tk_app.py read these six and they did not exist,
+    # so that window raised KeyError before it could draw anything.
+    "success": "#4caf50",
+    "danger": "#f44336",
+    "warning": "#ff9800",
+    "muted_fg": "#a0a0a0",
+    "panel_alt": "#333333",
+    "sidebar": "#252526",
 }
 
 

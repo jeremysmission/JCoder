@@ -5,7 +5,7 @@ Optimized for 300K+ sanitized markdown files.
 Uses concurrent I/O, streaming FTS5 insertion, and batched processing.
 
 Phase 1: Builds FTS5 keyword index (no GPU needed).
-Phase 2: Embeds chunks when vLLM/Ollama is available.
+Phase 2: Embeds chunks through the configured embedding server.
 
 Usage:
     python scripts/bulk_ingest_se.py --source-dir PATH --index-name NAME [--workers N]
@@ -435,16 +435,17 @@ def main():
         help="Run phase 2: embed chunks with real model",
     )
     parser.add_argument(
-        "--embed-endpoint", default="http://localhost:11434/v1",
-        help="Embedding server endpoint (default: Ollama)",
+        "--embed-endpoint", default=None,
+        help="Embedding server endpoint ending in /v1 (default: $JCODER_EMBED_URL, "
+             "else the embedder of config/models.yaml + config/ports.yaml)",
     )
     parser.add_argument(
-        "--embed-model", default="nomic-embed-text-v2-moe",
+        "--embed-model", default=None,
         help="Embedding model name",
     )
     parser.add_argument(
         "--embed-batch-size", type=int, default=EMBED_BATCH,
-        help=f"Embedding batch size (default: {EMBED_BATCH}; use 8 for CPU-only Ollama)",
+        help=f"Embedding batch size (default: {EMBED_BATCH}; use 8 for a CPU-only server)",
     )
     parser.add_argument(
         "--generate-meta", action="store_true",
@@ -452,7 +453,8 @@ def main():
     )
     args = parser.parse_args()
 
-    cfg = load_config(None)
+    # Storage paths only: no chat model, so no provider is resolved.
+    cfg = load_config(None, resolve_provider=False)
     index_dir = cfg.storage.index_dir
 
     if args.generate_meta:
@@ -460,6 +462,13 @@ def main():
 
     if args.phase2_embed:
         print(f"[OK] Phase 2: Embedding chunks for index '{args.index_name}'")
+        if not (args.embed_endpoint and args.embed_model):
+            # The embedder JCoder itself uses; this script names none.
+            from scripts.provider_cli import embedding_server
+            configured_url, configured_model, _dimension = embedding_server()
+            args.embed_endpoint = args.embed_endpoint or configured_url
+            args.embed_model = args.embed_model or configured_model
+        print(f"[OK] Embedding server: {args.embed_endpoint} (model={args.embed_model})")
         phase2_embed(
             args.index_name, index_dir,
             args.embed_endpoint, args.embed_model,

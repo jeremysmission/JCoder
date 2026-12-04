@@ -165,21 +165,31 @@ def _llm_decompose(
             if raw.startswith("json"):
                 raw = raw[4:]
         items = json.loads(raw.strip())
-    except (json.JSONDecodeError, IndexError, KeyError):
-        log.warning("LLM decomposition failed, using default 3-phase")
+        if not isinstance(items, list) or not all(
+                isinstance(item, dict) for item in items):
+            raise TypeError("expected a JSON list of objects")
+    except Exception as exc:
+        # Whatever went wrong (model unreachable, prose instead of JSON, an
+        # object instead of a list) the fixed plan still gets the task done.
+        log.warning("LLM decomposition failed (%s), using default 3-phase", exc)
         return _default_decompose(task, parent_id)
 
     subtasks = []
     for i, item in enumerate(items):
+        try:
+            task_type = SubTaskType(str(item.get("type", "generic")).strip().lower())
+        except ValueError:
+            task_type = SubTaskType.GENERIC      # a type the model made up
+        depends_on = item.get("depends_on")
         st = SubTask(
             task_id=f"{parent_id}_sub{i}",
             parent_id=parent_id,
-            task_type=SubTaskType(item.get("type", "generic")),
-            description=item.get("description", f"Subtask {i}"),
+            task_type=task_type,
+            description=str(item.get("description") or f"Subtask {i}"),
             depends_on=[
                 f"{parent_id}_sub{d}"
-                for d in item.get("depends_on", [])
-                if isinstance(d, int) and 0 <= d < i
+                for d in (depends_on if isinstance(depends_on, list) else [])
+                if isinstance(d, int) and not isinstance(d, bool) and 0 <= d < i
             ],
         )
         subtasks.append(st)
@@ -246,8 +256,8 @@ class AgentPool:
                 f"## Your task\n\n{subtask.description}"
             )
 
-        agent = self._factory()
         try:
+            agent = self._factory()
             result = agent.run(full_description)
             subtask.result_summary = result.summary
             subtask.tokens_used = result.tokens
@@ -372,12 +382,33 @@ class Coordinator:
         completed: Dict[str, SubTask] = {}
         futures: Dict[str, Future] = {}
 
+        by_id = {st.task_id: st for st in subtasks}
         for subtask in subtasks:
             # Wait for dependencies
+            blocked_by = ""
             for dep_id in subtask.depends_on:
-                if dep_id in futures:
-                    dep_result = futures[dep_id].result(timeout=600)
-                    completed[dep_id] = dep_result
+                if dep_id in futures and dep_id not in completed:
+                    try:
+                        completed[dep_id] = futures[dep_id].result(timeout=600)
+                    except Exception as exc:
+                        log.error("Dependency %s failed to finish: %s", dep_id, exc)
+                        dep = by_id[dep_id]
+                        if not dep.is_done:
+                            dep.status = SubTaskStatus.FAILED
+                            dep.result_summary = f"Collection error: {exc}"
+                        completed[dep_id] = dep
+                dep = by_id.get(dep_id)
+                if dep is not None and dep.status != SubTaskStatus.COMPLETED:
+                    blocked_by = dep_id
+                    break
+
+            # Building on a phase that failed only burns tokens: skip it.
+            if blocked_by:
+                subtask.status = SubTaskStatus.FAILED
+                subtask.result_summary = f"Skipped: dependency {blocked_by} failed"
+                subtask.completed_at = time.time()
+                completed[subtask.task_id] = subtask
+                continue
 
             # Submit this subtask
             future = self._pool.submit(subtask)

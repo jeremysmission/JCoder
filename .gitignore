@@ -42,9 +42,62 @@ _qd_archive/
 _research/
 _runs_demo/
 _telemetry/
+_digests/
+_kg/
+_prompt_evo/
+_self_play/
+_star/
+_stigmergy/
 !data/indexes/lessons_learned.fts5.db
 !data/progressive_difficulty.json
 !data/strategy_evolver.db
 !data/ast_graph.db
 !data/indexes/opencodereasoning.fts5.db
 scripts/__pycache__/
+
+# Model weights and training output (tens of GB; never commit)
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+unsloth_compiled_cache/
+wandb/
+
+# Secrets and local credentials
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+secrets.yaml
+secrets.json
+
+# Scratch and editor leftovers
+tmp_pytest_*/
+.tmp_pytest_*
+.tmp_gui_cli_parity/
+*.tmp
+*.bak
+*.orig
+~$*
+
+# Separate project that lives beside JCoder in some checkouts
+forge/
+
+# Runtime output: agent logs and sessions quote tool output verbatim, so they
+# can contain file contents and paths from whatever the agent worked on.
+logs/
+.worktrees/
+_coordination/
+.harvest_cache/
+_harvested/
+_runs_demo/
+_research/
+_telemetry/
+
+# Which model server this checkout is attached to (python main.py attach / detach).
+config/attachment.json
+config/attachment.json.tmp

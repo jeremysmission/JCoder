@@ -1,0 +1,172 @@
+[
+  {
+    "question_id": "agent_vague_001",
+    "category": "agentic_self_generate",
+    "score": 0.88,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.88
+    },
+    "answer": "All 18 tests pass. Here's what I built:\n\n## `rag_diagnostics.py` \u2014 RAG Retrieval Quality Diagnostic Tool\n\nRuns **5 automated checks** against your HybridRAG3 retrieval to pinpoint why chunks are irrelevant:\n\n| Check | What it detects |\n|---|---|\n| **Relevance Distribution** | Flat scores (model can't discriminate), all-low scores (topic not in corpus), all-high scores (query too broad) |\n| **Keyword Overlap** | Vocabulary mismatch \u2014 query words don't appear in returned chunks |\n| **Source Concentration** | Results scattered across too many docs (broad query) or stuck on one doc |\n| **Query Stability** | Tests rephrased queries \u2014 if different phrasings return different docs, retrieval is fragile |\n| **Raw Chunk Previews** | When HybridRAG3 is importable, bypasses QueryEngine to show actual chunk text + cosine scores |\n\n### Usage\n\n```bash\n# Single query diagnosis\npython rag_diagnostics.py \"What is the Reynolds number for turbulent flow?\"\n\n# JSON output for programmatic analysis\npython rag_diagnostics.py \"your query\" --json\n\n# Batch mode (one query per line)\npython rag_diagnostics.py --batch problem_queries.txt\n\n# Skip the slower query-variation test\npython rag_diagnostics.py \"your query\" --no-variations\n\n# Verbose logging\npython rag_diagnostics.py \"your query\" -v\n```\n\n### You can also call it from Python:\n\n```python\nfrom rag_diagnostics import diagnose, format_report_text\n\nreport = diagnose(\"your query here\")\nprint(format_report_text(report))\n\n# Or inspect programmatically\nif report[\"overall\"] == \"ISSUES_FOUND\":\n    for check, data in report[\"checks\"].items():\n        if data[\"verdict\"] not in (\"OK\", \"STABLE\", \"GOOD_OVERLAP\"):\n            print(f\"Problem: {check} -> {data['detail']}\")\n```\n\n### Files\n- **`rag_diagnostics.py`** \u2014 the diagnostic tool\n- **`tests/test_rag_diagnostics.py`** \u2014 18 tests, all passing",
+    "elapsed_s": 241.013,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "agent_vague_002",
+    "category": "agentic_self_generate",
+    "score": 0.44,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.44
+    },
+    "answer": "Here's what I did to make the overnight batch job resilient:\n\n## Changes Made (3 files modified, 1 test file added)\n\n### 1. Retry with exponential backoff (`primer_generator_ollama.py`)\n`OllamaClient.generate()` now retries up to 3 times on transient errors (timeouts, connection resets) with exponential backoff (5s \u2192 10s \u2192 20s). Auth/model errors are detected and fail immediately without retrying.\n\n### 2. Per-file manifest checkpointing (`primer_generator_engine.py`)\nThe manifest is now saved after **every file** completes, not just at the end. If the job crashes at file 40, files 1-39 are already recorded and will be skipped on restart.\n\n### 3. Checkpoint/resume + per-chunk retry (`wave_processor.py`)\n- **Checkpoint**: After each wave completes, a `.wave_checkpoint.json` is written listing all completed file paths. On restart, those files are filtered out automatically.\n- **Per-chunk retry**: Each Ollama API call within `process_single_file` now retries 3 times with backoff before giving up on that chunk.\n- Checkpoint is cleaned up automatically on a fully successful run.\n\n### Tests\nAll 9 tests pass (2 existing + 7 new in `tests/test_batch_resilience.py`), covering: first-try success, retry recovery, max-retry exhaustion, auth error short-circuit, checkpoint I/O, resume filtering, and atomic manifest writes.",
+    "elapsed_s": 177.4,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "agent_vague_003",
+    "category": "agentic_self_generate",
+    "score": 0.13,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.1,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.13
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 300.77,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "agent_vague_004",
+    "category": "agentic_self_generate",
+    "score": 0.72,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.4,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.72
+    },
+    "answer": "Now I have a clear picture. Here's a production hallucination detection system designed for your codebase:\n\n---\n\n## Hallucination Detection Design\n\nYour app runs **local Ollama models (phi4-mini, mistral-nemo)** across ~10 modules, producing structured outputs (JSON extractions, primers, research reports). There's currently **zero hallucination checking**. Here's a layered approach:\n\n### Architecture: 3 Detection Layers\n\n```\nLLM Response\n    \u2502\n    \u251c\u2500 Layer 1: Source-Grounded Verification  (cheap, synchronous)\n    \u251c\u2500 Layer 2: Self-Consistency Check         (medium cost, async)\n    \u2514\u2500 Layer 3: Cross-Reference Audit          (expensive, batch/nightly)\n```\n\n### Layer 1 \u2014 Source-Grounded Verification (every call)\n\nCheck that claims in the output are traceable to the input context. This catches the most common hallucination: the model inventing facts not in the prompt.\n\n```python\n# src/hallucination/grounding.py\n\nimport re\nfrom dataclasses import dataclass\nfrom typing import Optional\n\n\n@dataclass\nclass GroundingResult:\n    score: float            # 0.0 (fully hallucinated) to 1.0 (fully grounded)\n    ungrounded_claims: list  # specific strings not traceable to source\n    flagged: bool           # True if score < threshold\n\n\ndef check_grounding(\n    source_text: str,\n    model_output: str,\n    threshold: float = 0.6,\n    entity_weight: float = 2.0,\n) -> GroundingResult:\n    \"\"\"Check what fraction of model claims appear in source material.\"\"\"\n    # Extract named entities / specific claims from output\n    claims = _extract_claims(model_output)\n    if not claims:\n        return GroundingResult(score=1.0, ungrounded_claims=[], flagged=False)\n\n    source_lower = source_text.lower()\n    ungrounded = []\n    weighted_total = 0.0\n    weighted_grounded = 0.0\n\n    for claim in claims:\n        # Entities (capitalized, numbers, dates) get higher weight\n        is_entity = bool(re.match(r'^[A-Z]|^\\d', claim.strip()))\n        weight = entity_weight if is_entity else 1.0\n        weighted_total += weight\n\n        if claim.lower() in source_lower:\n            weighted_grounded += weight\n        else:\n            # Fuzzy: check if 60%+ of claim tokens appear in source\n            tokens = claim.lower().split()\n            overlap = sum(1 for t in tokens if t in source_lower) / max(len(tokens), 1)\n            if overlap >= 0.6:\n                weighted_grounded += weight * overlap\n            else:\n                ungrounded.append(claim)\n\n    score = weighted_grounded / max(weighted_total, 1.0)\n    return GroundingResult(\n        score=round(score, 3),\n        ungrounded_claims=ungrounded,\n        flagged=score < threshold,\n    )\n\n\ndef _extract_claims(text: str) -> list[str]:\n    \"\"\"Extract verifiable claim fragments from model output.\"\"\"\n    claims = []\n    # Proper nouns and named entities\n    claims.extend(re.findall(r'\\b[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)+\\b', text))\n    # Numbers with context (e.g., \"scored 0.85\", \"3 files\")\n    claims.extend(re.findall(r'[\\w\\s]{3,20}\\d+[\\w\\s]{0,10}', text))\n    # Quoted strings (model citing something)\n    claims.extend(re.findall(r'\"([^\"]{5,80})\"', text))\n    # File paths\n    claims.extend(re.findall(r'[\\w/\\\\]+\\.\\w{1,5}\\b', text))\n    return claims\n```\n\n### Layer 2 \u2014 Self-Consistency (high-value outputs)\n\nAsk the model the same question N times; flag divergence. Hallucinations are stochastic \u2014 real facts are stable.\n\n```python\n# src/hallucination/consistency.py\n\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass ConsistencyResult:\n    agreement_ratio: float  # fraction of runs that agree\n    canonical: str          # majority answer\n    flagged: bool\n    variants: list[str]\n\n\ndef check_consistency(\n    llm_fn,  # callable(prompt) -> str\n    prompt: str,\n    n: int = 3,\n    threshold: float = 0.6,\n) -> ConsistencyResult:\n    \"\"\"Run the same prompt N times and measure output stability.\"\"\"\n    responses = [llm_fn(prompt) for _ in range(n)]\n\n    # Normalize and cluster by similarity\n    clusters = _cluster_responses(responses)\n    largest_cluster = max(clusters, key=len)\n    agreement = len(largest_cluster) / n\n\n    return ConsistencyResult(\n        agreement_ratio=agreement,\n        canonical=largest_cluster[0],\n        flagged=agreement < threshold,\n        variants=[r for r in responses if r not in largest_cluster],\n    )\n\n\ndef _cluster_responses(responses: list[str], sim_threshold: float = 0.75) -> list[list[str]]:\n    \"\"\"Group responses by token-level Jaccard similarity.\"\"\"\n    clusters: list[list[str]] = []\n    for resp in responses:\n        tokens = set(resp.lower().split())\n        placed = False\n        for cluster in clusters:\n            ref_tokens = set(cluster[0].lower().split())\n            jaccard = len(tokens & ref_tokens) / max(len(tokens | ref_tokens), 1)\n            if jaccard >= sim_threshold:\n                cluster.append(resp)\n                placed = True\n                break\n        if not placed:\n            clusters.append([resp])\n    return clusters\n```\n\n### Layer 3 \u2014 Nightly Cross-Reference Audit\n\nAdd to `nightly_run_phases.py` \u2014 re-check the day's high-stakes outputs against source files.\n\n```python\n# src/hallucination/audit.py\n\nimport json\nimport logging\nfrom datetime import date\nfrom pathlib import Path\n\nfrom .grounding import check_grounding\n\nlogger = logging.getLogger(__name__)\n\n\ndef nightly_hallucination_audit(\n    log_dir: Path,\n    report_dir: Path,\n    threshold: float = 0.5,\n) -> dict:\n    \"\"\"Scan today's LLM interaction logs and flag low-grounding outputs.\"\"\"\n    today = date.today().isoformat()\n    log_file = log_dir / f\"llm_calls_{today}.jsonl\"\n    if not log_file.exists():\n        return {\"date\": today, \"checked\": 0, \"flagged\": 0}\n\n    flagged_items = []\n    checked = 0\n\n    with open(log_file, \"r\", encoding=\"utf-8\") as f:\n        for line in f:\n            record = json.loads(line)\n            checked += 1\n            result = check_grounding(\n                source_text=record[\"input_context\"],\n                model_output=record[\"output\"],\n                threshold=threshold,\n            )\n            if result.flagged:\n                flagged_items.append({\n                    \"module\": record.get(\"module\", \"unknown\"),\n                    \"score\": result.score,\n                    \"ungrounded\": result.ungrounded_claims[:5],\n                    \"timestamp\": record.get(\"timestamp\"),\n                })\n\n    report = {\n        \"date\": today,\n        \"checked\": checked,\n        \"flagged\": len(flagged_items),\n        \"flagged_rate\": round(len(flagged_items) / max(checked, 1), 3),\n        \"items\": flagged_items,\n    }\n\n    report_path = report_dir / f\"hallucination_audit_{today}.json\"\n    with open(report_path, \"w\", encoding=\"utf-8\") as f:\n        json.dump(report, f, indent=2)\n\n    if flagged_items:\n        logger.warning(\"Hallucination audit: %d/%d flagged (%.1f%%)\",\n                       len(flagged_items), checked,\n                       report[\"flagged_rate\"] * 100)\n    return report\n```\n\n### Integration Point \u2014 LLM Call Wrapper\n\nWrap your existing `OllamaClient` calls to log inputs/outputs and run Layer 1 inline:\n\n```python\n# src/hallucination/middleware.py\n\nimport json\nimport time\nimport logging\nfrom pathlib import Path\nfrom datetime import date\n\nfrom .grounding import check_grounding\n\nlogger = logging.getLogger(__name__)\n\n\nclass HallucinationGuard:\n    \"\"\"Wraps any LLM call with logging + grounding check.\"\"\"\n\n    def __init__(self, log_dir: Path, threshold: float = 0.6):\n        self.log_dir = log_dir\n        self.threshold = threshold\n        self.log_dir.mkdir(parents=True, exist_ok=True)\n\n    def __call__(self, llm_fn, prompt: str, context: str, module: str = \"unknown\"):\n        \"\"\"Call LLM, check grounding, log everything, return (output, result).\"\"\"\n        output = llm_fn(prompt)\n\n        grounding = check_grounding(context, output, self.threshold)\n\n        # Always log for nightly audit\n        self._log(prompt, context, output, grounding, module)\n\n        if grounding.flagged:\n            logger.warning(\n                \"[%s] Low grounding score %.2f \u2014 %d ungrounded claims\",\n                module, grounding.score, len(grounding.ungrounded_claims),\n            )\n\n        return output, grounding\n\n    def _log(self, prompt, context, output, grounding, module):\n        today = date.today().isoformat()\n        log_path = self.log_dir / f\"llm_calls_{today}.jsonl\"\n        record = {\n            \"timestamp\": time.time(),\n            \"module\": module,\n            \"input_context\": context[:2000],  # truncate for storage\n            \"prompt\": prompt[:1000],\n            \"output\": output[:2000],\n            \"grounding_score\": grounding.score,\n            \"flagged\": grounding.flagged,\n        }\n        with open(log_path, \"a\", encoding=\"utf-8\") as f:\n            f.write(json.dumps(record) + \"\\n\")\n```\n\n### Where to Wire It In\n\n| Module | Layer 1 (Grounding) | Layer 2 (Consistency) | Layer 3 (Nightly) |\n|--------|--------------------|-----------------------|-------------------|\n| `deep_extractor.py` | \u2705 Has source text | \u274c Too slow | \u2705 |\n| `rl_agents.py` | \u2705 RAG context available | \u2705 For final Writer output | \u2705 |\n| `kb_summaries.py` | \u2705 Has source doc | \u274c | \u2705 |\n| `primer_generator` | \u2705 Has source file | \u274c | \u2705 |\n| `skill_evolver_core.py` | \u2705 | \u2705 Score is critical | \u2705 |\n\n### Key Design Decisions\n\n1. **No external API dependency** \u2014 everything runs locally, matching your Ollama-only architecture\n2. **JSONL logging** \u2014 append-only, no corruption risk, feeds the nightly audit\n3. **Grounding threshold 0.6** \u2014 tunable per module; start permissive, tighten as you see false-positive rates\n4. **Layer 2 only for high-value paths** \u2014 3x cost, only worth it for skill scoring and research conclusions\n\nWant me to implement this into the codebase?",
+    "elapsed_s": 142.256,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "agent_vague_005",
+    "category": "agentic_self_generate",
+    "score": 0.79,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.3,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.79
+    },
+    "answer": "All 17 tests pass. Here's what was built:\n\n---\n\n## A/B Chunking Infrastructure\n\n### New files\n\n**`chunking_strategies.py`** \u2014 Pluggable strategy registry\n- `ChunkingStrategy` ABC with a `chunk(text, max_chars, overlap_chars) -> ChunkingResult` interface\n- `ChunkMetrics` dataclass: num_chunks, mean/median/min/max size, stdev, overlap_ratio, boundary_breaks, timing, chunk hashes\n- **Strategy A (`semantic`)** \u2014 paragraph-aware chunking (from `primer_generator_ollama.py`)\n- **Strategy B (`fixed_window`)** \u2014 character sliding window (from `wave_processor.py`)\n- `registry` singleton \u2014 register/get strategies by name; extensible for future strategies\n\n**`ab_chunk_runner.py`** \u2014 Test runner + reporting\n- `ABChunkTest` class: runs N strategies on the same corpus (dict of texts or a directory scan)\n- `ABReport` with per-file metrics, aggregates, and a weighted winner heuristic (50% boundary coherence, 30% overlap efficiency, 20% speed)\n- Atomic JSON report output, human-readable summary table\n- CLI: `python ab_chunk_runner.py --source-dir ./docs --strategies semantic fixed_window --max-chars 8000`\n\n**`tests/test_ab_chunking.py`** \u2014 17 tests covering strategies, registry, runner, report I/O, and metrics quality\n\n### How to add a new strategy\n\n```python\nfrom chunking_strategies import ChunkingStrategy, ChunkingResult, registry\n\nclass SentenceChunking(ChunkingStrategy):\n    name = \"sentence\"\n    \n    def chunk(self, text, max_chars, overlap_chars):\n        # your logic here\n        return ChunkingResult(chunks=chunks, metrics=self._compute_metrics(...))\n\nregistry.register(SentenceChunking())\n```\n\nThen run: `python ab_chunk_runner.py --strategies semantic fixed_window sentence`",
+    "elapsed_s": 206.964,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "agent_vague_006",
+    "category": "agentic_self_generate",
+    "score": 0.26,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.2,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.26
+    },
+    "answer": "All green. Here's what was wrong and what I fixed:\n\n## Root Cause\n\nThe two routing gate functions \u2014 `can_answer_service_events()` and `can_answer_document_catalog()` \u2014 were **missing three filter signals** that `extract_question_filters()` already parses:\n\n| Signal | Triggers on | Was checked? |\n|---|---|---|\n| `wants_count` | \"how many\", \"count\", \"number of\" | \u274c No |\n| `wants_list` | \"list\", \"show\", \"which\" | \u274c No |\n| `action_types` | \"replaced\", \"installed\", \"removed\", etc. | \u274c No |\n\nSo queries like *\"how many events in 2024?\"*, *\"list all replacement events\"*, or *\"count of FSR documents\"* would extract valid structured filters but then **neither gate function would return `True`**, causing `plan_structured_query()` to return `None` \u2192 full semantic vector search + LLM call instead of a cheap SQL query.\n\n## Fix (2 files in HybridRAG3)\n\n**`service_event_extractor.py`** \u2014 `can_answer_service_events()`:\n- Added `action_types` as a direct trigger (if the query mentions replaced/installed/removed etc., it's always structured)\n- Added scoped `wants_count`/`wants_list` check: only triggers when the query also mentions event-level nouns (events, incidents, failures, outages, repairs, etc.)\n\n**`document_catalog_extractor.py`** \u2014 `can_answer_document_catalog()`:\n- Added scoped `wants_count`/`wants_list` check: only triggers when the query also mentions document-level nouns (reports, documents, FSR, UMR, etc.)\n\nThe scoping prevents over-routing \u2014 *\"list the steps for calibration\"* won't accidentally route to SQL because \"steps\" and \"calibration\" aren't in the scope sets.",
+    "elapsed_s": 253.377,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "agent_vague_007",
+    "category": "agentic_self_generate",
+    "score": 0.26,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.2,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.26
+    },
+    "answer": "Here's what I built and why:\n\n## The Problem\n`search_hybridrag()` returned raw results from HybridRAG3 with zero deduplication. Your knowledge base has versioned docs (`guide_v1.pdf`, `guide_v2.pdf`), repo clones (`HybridRAG3_Clone1`, `Clone2`), and mirrored files \u2014 so the vector store happily returned the same content 2-3x from different sources.\n\n## The Fix: `rag_dedup.py`\n\nA three-pass deduplication layer that runs **after retrieval, before the LLM sees the context**:\n\n| Pass | Method | Cost | Catches |\n|------|--------|------|---------|\n| 1 | SHA-256 of normalised text | O(n) | Literal copies (same text, different file) |\n| 2 | Trigram Jaccard \u2265 0.82 | O(n\u00b2) but n\u226420 | Reformatted, re-wrapped, minor edits |\n| 3 | Source-path merging | O(n) | `guide_v1.pdf` + `guide_v2.pdf` \u2192 single entry |\n\nKey design choices:\n- **Score-preferring**: highest-relevance version survives, lower-scored duplicates are dropped\n- **Length filter**: chunks with >3x length difference skip the expensive trigram comparison\n- **Original order preserved**: no re-ranking, just removal\n- **`also_found_in` metadata**: merged sources show where else the content appeared\n\n## Integration Points\n\nModified `rl_agents.py` to apply dedup on both the **direct-import** and **REST API** code paths. Also enhanced `_format_rag_context()` to surface chunk content and dedup metadata to the agents.\n\n## Test Results\n- `tests/test_rag_dedup.py`: **26/26 passed**\n- `tests/test_rag_diagnostics.py`: **18/18 passed** (no regressions)",
+    "elapsed_s": 298.508,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "agent_vague_008",
+    "category": "agentic_self_generate",
+    "score": 0.88,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.88
+    },
+    "answer": "Done. Here's what was built:\n\n## RAG System Health Dashboard\n\n### 3 files created, 1 modified\n\n**`rag_health_metrics.py`** \u2014 Backend metrics engine:\n- **`record_query()`** \u2014 Instrument this at each RAG call to log latency, relevance scores, hallucination flag, and cost\n- **`MetricsStore`** \u2014 Append-only JSONL store with time-windowed aggregation\n- **`HealthSummary`** \u2014 Computes avg/P95 latency, avg relevance, hallucination rate, avg+total cost\n- Cost model supports cloud API token pricing (`RAG_PROMPT_COST_PER_1K` env var) and local Ollama electricity proxy\n\n**`gui/rag_health_panel.py`** \u2014 Dashboard with 4 KPI cards:\n\n| Card | Metric | Visual |\n|------|--------|--------|\n| Retrieval Quality | Avg relevance score | Sparkline + min value |\n| Response Latency | Avg ms + P95 | Sparkline |\n| Hallucination Rate | % flagged | Sparkline + count |\n| Cost per Query | USD avg + total | Sparkline |\n\nPlus a scrollable recent-queries table and 1h/6h/24h/7d time window selector. Auto-refreshes every 30s.\n\n**`gui/app.py`** \u2014 Added \"RAG Health\" as the 8th nav panel (Ctrl+8).\n\n### To instrument your RAG pipeline:\n\n```python\nfrom rag_health_metrics import record_query\n\n# After each RAG query completes:\nrecord_query(\n    query=\"What is Reynolds number?\",\n    latency_ms=340.5,\n    relevance_scores=[0.92, 0.85, 0.71, 0.40],\n    hallucination_flagged=False,\n    prompt_tokens=1200,\n    completion_tokens=350,\n)\n```\n\n### Tests: 13/13 passed",
+    "elapsed_s": 182.307,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "agent_vague_009",
+    "category": "agentic_self_generate",
+    "score": 0.625,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.08333333333333333,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.625
+    },
+    "answer": "All 38 existing tests pass. Here's the summary:\n\n---\n\n## What I Changed (3 files)\n\n### Problem\nYour 24GB GPU was using ~22GB: **phi4:14b** (LLM, ~9GB) + **nomic-embed-text** (embedder, ~0.5GB) + CUDA overhead (~12GB). The reranker was *also* phi4:14b, meaning a second ~9GB model \u2014 impossible to fit.\n\n### Solution: Replace the LLM reranker with a purpose-built cross-encoder\n\n| Component | Before | After |\n|---|---|---|\n| **Reranker model** | phi4:14b-q4_K_M (~9 GB) | cross-encoder/ms-marco-MiniLM-L-6-v2 (~80 MB) |\n| **Reranker latency** | ~130s for 40 pairs | ~0.2s for 40 pairs |\n| **Reranker VRAM** | Won't fit | Fits easily |\n| **Total VRAM** (embedder + reranker) | ~9.5 GB | ~580 MB |\n| **Reranker enabled** | `False` (too slow) | `True` |\n\n### Files changed:\n1. **`src/core/cross_encoder_reranker.py`** (new) \u2014 GPU cross-encoder reranker using `sentence-transformers.CrossEncoder`. Same `predict(pairs)` interface as `OllamaReranker`.\n2. **`src/core/retriever.py`** \u2014 `_load_reranker()` now tries the cross-encoder first, falls back to Ollama if unavailable.\n3. **`src/core/config.py`** \u2014 Updated default: `reranker_enabled=True`, `reranker_model=\"cross-encoder/ms-marco-MiniLM-L-6-v2\"`.\n4. **`tests/test_cross_encoder_reranker.py`** (new) \u2014 5 unit tests, all passing.\n\n### VRAM budget after this change:\n```\nnomic-embed-text (embedder):     ~500 MB\nms-marco-MiniLM-L-6 (reranker):  ~80 MB\nphi4:14b (LLM generation):     ~9,000 MB\nCUDA context + KV cache:      ~12,000 MB\n                               \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nTotal:                         ~21.6 GB  \u2705 fits in 24 GB\n```\n\n### Upgrade path\nIf you want better reranking accuracy, set `HYBRIDRAG_RERANKER_MODEL` to:\n- `cross-encoder/ms-marco-MiniLM-L-12-v2` (~130 MB, better accuracy)\n- `BAAI/bge-reranker-v2-m3` (~400 MB, best accuracy, multilingual)",
+    "elapsed_s": 290.076,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "agent_vague_010",
+    "category": "agentic_self_generate",
+    "score": 0.1,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.1
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 300.804,
+    "tokens_used": 0,
+    "passed": false
+  }
+]

@@ -1,0 +1,242 @@
+[
+  {
+    "question_id": "agent_vague_001",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.97,
+    "judge_score": 0.66,
+    "judge_subscores": {
+      "correctness": 7,
+      "completeness": 6,
+      "code_quality": 6,
+      "practical_utility": 7,
+      "would_execute": 7,
+      "brief_rationale": "Solid diagnostic approach for RAG retrieval issues with reasonable code, but uses deprecated langchain imports, the answer is cut off mid-sentence, and the 0.5 L2 threshold is arbitrary without sufficient justification."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.9,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.97
+    },
+    "delta": -0.31,
+    "elapsed_s": 8.1
+  },
+  {
+    "question_id": "agent_vague_002",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.94,
+    "judge_score": 0.74,
+    "judge_subscores": {
+      "correctness": 8,
+      "completeness": 7,
+      "code_quality": 7,
+      "practical_utility": 7,
+      "would_execute": 8,
+      "brief_rationale": "Solid approach covering checkpointing, idempotency, and retry logic with working code, though the checkpoint file write isn't atomic (risking corruption on crash) and the simulated failure at chunk 40,000 is a odd inclusion in a template meant for reuse."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.94
+    },
+    "delta": -0.2,
+    "elapsed_s": 7.9
+  },
+  {
+    "question_id": "agent_vague_003",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.72,
+    "judge_score": 0.74,
+    "judge_subscores": {
+      "correctness": 8,
+      "completeness": 7,
+      "code_quality": 7,
+      "practical_utility": 8,
+      "would_execute": 7,
+      "brief_rationale": "Solid diagnostic approach covering parameter sniffing, missing indexes, blocking, and statistics, with correct SQL examples, though the response is truncated and lacks depth on some causes like tempdb contention or plan regression."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.4,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.72
+    },
+    "delta": 0.02,
+    "elapsed_s": 8.5
+  },
+  {
+    "question_id": "agent_vague_004",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.91,
+    "judge_score": 0.62,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 6,
+      "code_quality": 7,
+      "practical_utility": 5,
+      "would_execute": 7,
+      "brief_rationale": "Reasonable approach combining LLM self-check with semantic similarity, but using an LLM to detect its own hallucinations is circular, the confidence scoring is hardcoded rather than calibrated, semantic similarity is a weak proxy for factual grounding, and the answer is cut off mid-example."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.7,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.91
+    },
+    "delta": -0.29,
+    "elapsed_s": 12.0
+  },
+  {
+    "question_id": "agent_vague_005",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.94,
+    "judge_score": 0.44,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 4,
+      "code_quality": 5,
+      "practical_utility": 5,
+      "would_execute": 2,
+      "brief_rationale": "The code is truncated mid-function (evaluate returns nothing), missing the experiment runner, result logging, and actual A/B comparison logic; the design overview is reasonable but the implementation is incomplete and would not execute as-is."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.94
+    },
+    "delta": -0.5,
+    "elapsed_s": 8.9
+  },
+  {
+    "question_id": "agent_vague_006",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.85,
+    "judge_score": 0.48,
+    "judge_subscores": {
+      "correctness": 5,
+      "completeness": 4,
+      "code_quality": 5,
+      "practical_utility": 4,
+      "would_execute": 6,
+      "brief_rationale": "Generic query routing answer to an unknown question; keyword-based heuristic is brittle, LLM option uses deprecated OpenAI API, response is cut off, and without the original question it's impossible to fully assess relevance."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.85
+    },
+    "delta": -0.37,
+    "elapsed_s": 8.1
+  },
+  {
+    "question_id": "agent_vague_007",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.94,
+    "judge_score": 0.64,
+    "judge_subscores": {
+      "correctness": 8,
+      "completeness": 7,
+      "code_quality": 6,
+      "practical_utility": 7,
+      "would_execute": 4,
+      "brief_rationale": "MMR and post-retrieval dedup are correct approaches for RAG deduplication, but the code has issues: Solution 2 is incomplete (cut off), the hash-based dedup in Solution 1 only catches exact duplicates not near-duplicates, and embedding metadata assumptions in Solution 2 are unreliable."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.94
+    },
+    "delta": -0.3,
+    "elapsed_s": 8.5
+  },
+  {
+    "question_id": "agent_vague_008",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.94,
+    "judge_score": 0.52,
+    "judge_subscores": {
+      "correctness": 7,
+      "completeness": 5,
+      "code_quality": 6,
+      "practical_utility": 6,
+      "would_execute": 2,
+      "brief_rationale": "Solid metric selection and reasonable Streamlit approach, but the code is truncated mid-line, making it incomplete and non-executable; the real-time update pattern using @st.cache_data with session_state mutation is also problematic."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.94
+    },
+    "delta": -0.42,
+    "elapsed_s": 8.6
+  },
+  {
+    "question_id": "agent_vague_009",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.85,
+    "judge_score": 0.5,
+    "judge_subscores": {
+      "correctness": 5,
+      "completeness": 6,
+      "code_quality": 5,
+      "practical_utility": 5,
+      "would_execute": 4,
+      "brief_rationale": "Quantizing tiny models like MiniLM-L6-v2 (~80MB) is unnecessary for 24GB VRAM; the real challenge arises with large embedders/rerankers, which aren't addressed, and bitsandbytes quantization via load_in_4bit requires a BitsAndBytesConfig object and works primarily with causal LMs, not sentence-transformers or cross-encoders directly."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.85
+    },
+    "delta": -0.35,
+    "elapsed_s": 9.1
+  },
+  {
+    "question_id": "agent_vague_010",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.85,
+    "judge_score": 0.56,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 5,
+      "code_quality": 6,
+      "practical_utility": 5,
+      "would_execute": 6,
+      "brief_rationale": "Reasonable approaches to semantic search gap but without the original question it's hard to fully assess; code is functional but simplistic, and Approach 2 is incomplete (missing closing backticks, no date filtering integration)."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.85
+    },
+    "delta": -0.29,
+    "elapsed_s": 8.4
+  }
+]

@@ -25,12 +25,38 @@ Each challenge includes:
 from __future__ import annotations
 
 import hashlib
+import os
 import random
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from core.llm_text import strip_reasoning
+from scripts.provider_cli import (
+    PROVIDER_MAX_TOKENS, add_provider_arguments, resolve_chat_target,
+)
+from scripts.sandbox_exec import run_isolated
+
+# Run as a script, the model server comes from the provider layer
+# (scripts/provider_cli.py): --provider / --model / --endpoint, else the
+# active provider.  The values below are the native Ollama path, used with
+# --endpoint, with JCODER_OLLAMA_ENDPOINT, with provider "legacy", and when
+# these functions are imported without a chat target.
+LEGACY_MODEL = "phi4:14b-q4_K_M"
+LEGACY_ENDPOINT = "http://localhost:11434"
+DEFAULT_MODEL = os.environ.get("JCODER_EVAL_MODEL", LEGACY_MODEL)
+OLLAMA_ENDPOINT = os.environ.get("JCODER_OLLAMA_ENDPOINT", LEGACY_ENDPOINT).rstrip("/")
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = native Ollama API
+# at OLLAMA_ENDPOINT with DEFAULT_MODEL.
+_CHAT = None
 
 
 @dataclass
@@ -254,25 +280,41 @@ def generate_challenge_bank(
 
 def evaluate_challenge(
     challenge: ProceduralChallenge,
-    model: str = "phi4:14b-q4_K_M",
+    model: Optional[str] = None,
     use_lessons: bool = True,
+    chat: Any = None,
+    lessons: Any = None,
+    new_since: Any = None,
 ) -> Dict[str, Any]:
     """Send challenge to model and evaluate by execution.
+
+    ``lessons`` is the core.lessons_index.LessonsIndex to read and write
+    (default: the shared one under data/indexes).  ``new_since`` is the
+    time of the previous run: a lesson learned since then in the same
+    category is shown too, marked as new.
 
     When use_lessons=True, retrieves past experience from the lessons
     index before generating. This is how a 14B model competes with 100B+:
     it retrieves EXACTLY the right patterns and avoids known mistakes.
+
+    ``chat`` is a scripts.provider_cli.ChatTarget (default: the one main()
+    chose).  With a provider backend the answer comes from it and ``model``
+    is ignored; otherwise the native Ollama API is used with ``model``.
     """
     import httpx
+
+    chat = chat if chat is not None else _CHAT
 
     # Retrieve lessons from past attempts (RAG-powered self-learning)
     lesson_context = ""
     if use_lessons:
         try:
-            from core.lessons_index import LessonsIndex
-            lessons = LessonsIndex()
+            if lessons is None:
+                from core.lessons_index import LessonsIndex
+                lessons = LessonsIndex()
             lesson_context = lessons.build_context_prompt(
                 challenge.description, category=challenge.category,
+                new_since=new_since,
             )
         except Exception:
             pass
@@ -291,17 +333,27 @@ def evaluate_challenge(
 
     t0 = time.time()
     try:
-        r = httpx.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": model,
-                "prompt": prompt,
-                "stream": False,
-                "options": {"num_predict": 500, "temperature": 0.0},
-            },
-            timeout=60,
-        )
-        code = r.json().get("response", "")
+        if chat is not None and not chat.native:
+            # 500 tokens is the native budget; a model that reasons first
+            # would spend it all before answering.
+            code = chat.complete(prompt, temperature=0.0,
+                                 max_tokens=PROVIDER_MAX_TOKENS)
+        else:
+            endpoint = chat.endpoint if chat is not None else OLLAMA_ENDPOINT
+            r = httpx.post(
+                f"{endpoint}/api/generate",
+                json={
+                    "model": model or (chat.model if chat is not None else DEFAULT_MODEL),
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"num_predict": 500, "temperature": 0.0},
+                },
+                timeout=60,
+                headers=chat.headers() if chat is not None else None,
+            )
+            # An error page has no "response": report it, do not run "".
+            r.raise_for_status()
+            code = strip_reasoning(r.json().get("response", "") or "")
         gen_time = time.time() - t0
     except Exception as exc:
         return {"passed": False, "error": str(exc), "gen_time": time.time() - t0}
@@ -315,10 +367,11 @@ def evaluate_challenge(
     full_code = code.strip() + "\n\n" + challenge.test_cases.strip()
 
     try:
-        result = subprocess.run(
-            [sys.executable, "-c", full_code],
-            capture_output=True, text=True, timeout=10,
-        )
+        # Model-written code: isolated interpreter (python -I), throwaway
+        # working directory, environment without the caller's variables
+        # (see scripts/sandbox_exec.py) instead of ``python -c`` with the
+        # full environment in this process's cwd.
+        result = run_isolated(full_code, timeout_s=10)
         passed = result.returncode == 0 and "PASS" in result.stdout
         error = result.stderr[:300] if not passed else ""
     except subprocess.TimeoutExpired:
@@ -331,8 +384,9 @@ def evaluate_challenge(
     # Store attempt in lessons index (RAG feedback loop)
     if use_lessons:
         try:
-            from core.lessons_index import LessonsIndex
-            lessons = LessonsIndex()
+            if lessons is None:
+                from core.lessons_index import LessonsIndex
+                lessons = LessonsIndex()
             lessons.store_attempt(
                 challenge_description=challenge.description,
                 generated_code=code.strip(),
@@ -355,20 +409,61 @@ def evaluate_challenge(
     }
 
 
-if __name__ == "__main__":
-    # Quick demo: generate and test 6 challenges
-    bank = generate_challenge_bank(n=6, seed=42, difficulty=5)
+def main(argv=None) -> int:
+    """Demo: generate a small bank and evaluate each challenge once."""
+    global _CHAT
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Procedural challenge demo")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT,
+                           model_env="JCODER_EVAL_MODEL",
+                           endpoint_env="JCODER_OLLAMA_ENDPOINT")
+    parser.add_argument("--count", type=int, default=6, help="Challenges to generate")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--difficulty", type=int, default=5, help="1-10")
+    parser.add_argument("--no-lessons", action="store_true",
+                        help="Do not read or write the lessons index")
+    args = parser.parse_args(argv)
+    # Resolved here, never at import: this probes local ports.
+    _CHAT = resolve_chat_target(
+        legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+        provider=args.provider, model=args.model, endpoint=args.endpoint,
+        api_key_env=args.api_key_env, model_env="JCODER_EVAL_MODEL",
+        endpoint_env="JCODER_OLLAMA_ENDPOINT", timeout_s=60,
+    )
+
+    bank = generate_challenge_bank(n=args.count, seed=args.seed, difficulty=args.difficulty)
     print(f"Generated {len(bank)} procedural challenges\n")
 
+    # When the previous run finished: lessons learned since then are shown
+    # to the model as new.
+    from core.learning_digest import CycleMarker
+    marker = CycleMarker(_ROOT / "logs" / "procedural_challenges" / "last_run.json")
+    new_since = None if args.no_lessons else marker.last()
+    since_args = {} if new_since is None else {"new_since": new_since}
+
+    passed = 0
     for c in bank:
         print(f"  [{c.category}] {c.title}: {c.description[:80]}...")
-        result = evaluate_challenge(c)
+        # Once per challenge: the old demo asked the model three times for
+        # each and stored three lesson attempts.
+        result = evaluate_challenge(c, use_lessons=not args.no_lessons, chat=_CHAT,
+                                    **since_args)
         status = "PASS" if result["passed"] else "FAIL"
+        passed += 1 if result["passed"] else 0
         print(f"    -> {status} ({result['gen_time']:.1f}s)")
         if result.get("error"):
             print(f"    Error: {result['error'][:100]}")
         print()
 
-    passed = sum(1 for c in bank for r in [evaluate_challenge(c)] if r["passed"])
-    # Note: this double-evaluates, just for demo
-    print(f"Score: {sum(1 for c in bank if evaluate_challenge(c)['passed'])}/{len(bank)}")
+    print(f"Score: {passed}/{len(bank)}")
+    if not args.no_lessons:
+        try:
+            marker.mark(passed=passed, challenges=len(bank))
+        except OSError as exc:
+            print(f"[WARN] Could not record the run time: {exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -184,11 +184,12 @@ class ResearchSprinter:
         return self._advocate
 
     def _get_prisma(self, sprint_dir: Path):
-        if self._prisma is None:
-            from core.prisma_tracker import PrismaTracker
-            self._prisma = PrismaTracker(
-                db_path=str(sprint_dir / "prisma.db"),
-            )
+        # One tracker per sprint: the previous sprint's tracker is closed and
+        # bound to that sprint's directory, so it must not be reused.
+        from core.prisma_tracker import PrismaTracker
+        self._prisma = PrismaTracker(
+            db_path=str(sprint_dir / "prisma.db"),
+        )
         return self._prisma
 
     # ------------------------------------------------------------------
@@ -201,6 +202,20 @@ class ResearchSprinter:
         papers: Optional[List[Dict[str, str]]] = None,
     ) -> SprintResult:
         """Run the enhanced 7-phase research sprint."""
+        try:
+            return self._run_sprint(topics, papers)
+        finally:
+            # Flush and release the PRISMA log even when a phase raises;
+            # otherwise every buffered audit row of the sprint is lost.
+            if self._prisma is not None:
+                self._prisma.close()
+                self._prisma = None
+
+    def _run_sprint(
+        self,
+        topics: Optional[List[str]] = None,
+        papers: Optional[List[Dict[str, str]]] = None,
+    ) -> SprintResult:
         t0 = time.time()
         sprint_id = f"sprint_{int(t0)}"
         sprint_dir = self.out_dir / sprint_id
@@ -234,22 +249,34 @@ class ResearchSprinter:
 
         # === Phase 3: SCORE (CRAAP Credibility) ===
         cred_scores = []
+        eligible_papers = screened_papers
         if cfg.credibility_scoring and screened_papers:
             cred_scores = self._score_credibility(
                 screened_papers, " ".join(topics),
             )
-            # Log eligible papers to PRISMA
-            if prisma:
-                from core.layered_triage import _content_hash
-                for i, p in enumerate(screened_papers):
-                    score = cred_scores[i].composite if i < len(cred_scores) else 0
+            # Only papers that pass the credibility gate go on to be
+            # digested; each decision is logged to PRISMA.
+            from core.layered_triage import _content_hash
+            eligible_papers = []
+            for i, p in enumerate(screened_papers):
+                score = cred_scores[i].composite if i < len(cred_scores) else 0
+                if score >= 0.3:
+                    eligible_papers.append(p)
+                if prisma:
                     prisma.eligible(
                         _content_hash(p), passed=score >= 0.3,
                         reason=f"credibility={score:.2f}",
                     )
+        elif prisma and screened_papers:
+            from core.layered_triage import _content_hash
+            for p in screened_papers:
+                prisma.eligible(
+                    _content_hash(p), passed=True,
+                    reason="credibility scoring disabled",
+                )
 
         # === Phase 4: DIGEST ===
-        digested = self._digest_top(screened_papers, sprint_dir, prisma)
+        digested = self._digest_top(eligible_papers, sprint_dir, prisma)
 
         # === Phase 5: VERIFY (optional) ===
         verification_count = 0
@@ -328,13 +355,17 @@ class ResearchSprinter:
         seen_titles = set()
 
         if not self.discover_fn:
+            log.warning(
+                "No discover_fn configured and no papers supplied: "
+                "the sprint has nothing to process",
+            )
             return []
 
         for topic in topics:
             try:
                 found = self.discover_fn(topic)
                 for p in found:
-                    title = p.get("title", "").lower().strip()
+                    title = str(p.get("title") or "").lower().strip()
                     if title and title not in seen_titles:
                         seen_titles.add(title)
                         all_papers.append(p)
@@ -368,8 +399,19 @@ class ResearchSprinter:
         """Convert triage results back to paper dicts for papers that passed."""
         from core.layered_triage import _content_hash
         hash_to_paper = {_content_hash(p): p for p in papers}
-        passed_hashes = {r.content_hash for r in triage_results if r.deep_dive}
-        return [hash_to_paper[h] for h in passed_hashes if h in hash_to_paper]
+        # Keep triage rank order (best first): callers digest papers[:N]
+        # and treat the first digest as the top finding.
+        ranked = sorted(
+            (r for r in triage_results if r.deep_dive),
+            key=lambda r: r.drone_score, reverse=True,
+        )
+        seen = set()
+        ordered = []
+        for r in ranked:
+            if r.content_hash in hash_to_paper and r.content_hash not in seen:
+                seen.add(r.content_hash)
+                ordered.append(hash_to_paper[r.content_hash])
+        return ordered
 
     def _score_credibility(self, papers, query):
         """Phase 3: CRAAP credibility scoring."""
@@ -384,12 +426,18 @@ class ResearchSprinter:
         for paper in papers[:self.config.max_papers_to_digest]:
             try:
                 digest = digester.digest(
-                    title=paper.get("title", ""),
-                    abstract=paper.get("summary", paper.get("abstract", "")),
-                    source_url=paper.get("url", ""),
+                    title=paper.get("title") or "",
+                    abstract=paper.get("summary") or paper.get("abstract") or "",
+                    source_url=paper.get("url") or "",
                     generate_prototype=False,
                 )
-                digested.append(asdict(digest))
+                entry = asdict(digest)
+                # The synthesis step ranks contradicting findings by date;
+                # the digest itself does not carry one.
+                for key in ("published", "published_at", "date", "updated", "year"):
+                    if paper.get(key) and not entry.get(key):
+                        entry[key] = paper[key]
+                digested.append(entry)
                 if prisma:
                     from core.layered_triage import _content_hash
                     prisma.include(
@@ -429,11 +477,19 @@ class ResearchSprinter:
             top = digested[0] if digested else None
             if top and top.get("key_claims"):
                 claim = top["key_claims"][0]
-                report = advocate.challenge(
-                    claim, papers,
-                    max_counter_queries=cfg.max_counter_queries,
-                )
-                balance_ratio = report.balance_ratio
+                try:
+                    report = advocate.challenge(
+                        claim, papers,
+                        max_counter_queries=cfg.max_counter_queries,
+                    )
+                    balance_ratio = report.balance_ratio
+                except Exception:
+                    # challenge() propagates fetch_fn errors; this optional
+                    # check must not kill the sprint before its report.
+                    log.warning(
+                        "Devil's advocate failed; continuing without it",
+                        exc_info=True,
+                    )
 
         return verification_count, balance_ratio
 
@@ -441,7 +497,8 @@ class ResearchSprinter:
         """Phase 6: Build synthesis matrix."""
         synthesizer = self._get_synthesizer()
         try:
-            report = synthesizer.build(digested, query)
+            report = synthesizer.build(
+                digested, query, max_themes=max(1, int(cfg.synthesis_max_themes)))
             md = synthesizer.to_markdown_table(report)
             # Save synthesis
             syn_path = sprint_dir / "synthesis_matrix.md"

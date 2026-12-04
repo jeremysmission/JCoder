@@ -13,9 +13,17 @@ from core.config import JCoderConfig
 from ingestion.chunker import CHUNKER_VERSION, LANGUAGE_MAP
 
 
-def _check_endpoint(name: str, url: str, timeout: int = 5) -> Tuple[str, bool, str]:
-    """Ping a vLLM endpoint. Tries /v1/models first, falls back to /models."""
-    client = httpx.Client(timeout=timeout)
+def _check_endpoint(name: str, url: str, timeout: int = 5,
+                    api_key: str = "") -> Tuple[str, bool, str]:
+    """Ping an OpenAI-compatible endpoint (/v1/models, then /models).
+
+    ``api_key`` is sent as a bearer token: servers that require one (Strata)
+    otherwise answer 401 and were reported as "non-200" although healthy.
+    """
+    from core.http_factory import make_client
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    client = make_client(timeout_s=timeout, connect_timeout_s=3.0, retries=0,
+                         for_url=url, headers=headers)
     base = url.rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]
@@ -28,6 +36,8 @@ def _check_endpoint(name: str, url: str, timeout: int = 5) -> Tuple[str, bool, s
                     models = response.json().get("data", [])
                     model_ids = [m.get("id", "?") for m in models]
                     return name, True, f"Online (via {path}), serving: {', '.join(model_ids)}"
+                if response.status_code in (401, 403):
+                    return name, False, "Online, but the API key was rejected"
             except httpx.ConnectError:
                 return name, False, "Connection refused -- server not running"
             except (httpx.HTTPStatusError, KeyError, ValueError):
@@ -107,8 +117,13 @@ def _check_faiss() -> Tuple[bool, str]:
         return False, "faiss not installed"
 
 
-def run_doctor(config: JCoderConfig):
-    """Run all health checks and print results."""
+def run_doctor(config: JCoderConfig, llm_note: str = "", llm_ok: bool = False):
+    """Run all health checks and print results.
+
+    ``llm_note`` replaces the LLM endpoint probe with that line: the model
+    server could not be resolved (or JCoder is detached, ``llm_ok``), so
+    there is no endpoint to test and the legacy one must not be dialled.
+    """
     print("JCoder Doctor")
     print(f"Python {sys.version}")
     print()
@@ -135,8 +150,12 @@ def run_doctor(config: JCoderConfig):
     print(f"{'[OK]' if faiss_ok else '[WARN]'} FAISS: {faiss_msg}")
     print()
 
-    # --- vLLM Endpoints ---
-    print("=== vLLM Services ===")
+    # --- Model service endpoints ---
+    provider = getattr(config, "provider", None)
+    print("=== Model Services ===")
+    if provider is not None:
+        print(f"     LLM provider: {provider.name} ({provider.kind}), "
+              f"model={provider.model or 'auto'}")
     endpoints = [
         ("LLM", config.llm.endpoint),
         ("Embedder", config.embedder.endpoint),
@@ -144,7 +163,15 @@ def run_doctor(config: JCoderConfig):
     ]
     all_ok = True
     for name, url in endpoints:
-        label, ok, msg = _check_endpoint(name, url)
+        if name == "LLM" and llm_note:
+            print(f"{'[OK]' if llm_ok else '[FAIL]'} LLM: {llm_note}")
+            all_ok = all_ok and llm_ok
+            continue
+        if name == "Reranker" and not getattr(config.reranker, "enabled", True):
+            print("[OK] Reranker: switched off (reranker.enabled in models.yaml)")
+            continue
+        key = getattr(config.llm, "api_key", "") if name == "LLM" else ""
+        label, ok, msg = _check_endpoint(name, url, api_key=key)
         print(f"{'[OK]' if ok else '[FAIL]'} {label}: {msg}")
         if not ok:
             all_ok = False
@@ -162,9 +189,11 @@ def run_doctor(config: JCoderConfig):
     print("=== tree-sitter ===")
     installed = []
     missing = []
+    # TSX has no package of its own: it ships inside tree_sitter_typescript.
+    grammar_package = {"tsx": "typescript"}
     for ext, lang in sorted(LANGUAGE_MAP.items()):
         try:
-            importlib.import_module(f"tree_sitter_{lang}")
+            importlib.import_module(f"tree_sitter_{grammar_package.get(lang, lang)}")
             installed.append(lang)
         except ImportError:
             missing.append(lang)
@@ -189,4 +218,5 @@ def run_doctor(config: JCoderConfig):
     if all_ok:
         print("[OK] All systems ready.")
     else:
-        print("[WARN] Some services are not running. Start vLLM servers first.")
+        print("[WARN] Some services are not running. Start the model server "
+              "(see `jcoder provider list`) and any embedder/reranker you use.")

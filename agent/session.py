@@ -75,7 +75,7 @@ class SessionStore:
             try:
                 existing = json.loads(target.read_text(encoding="utf-8"))
                 created_at = existing.get("created_at", now)
-            except (json.JSONDecodeError, OSError):
+            except (ValueError, AttributeError, OSError):
                 log.debug("Failed to read existing session %s for created_at", session_id, exc_info=True)
 
         payload = {
@@ -114,15 +114,20 @@ class SessionStore:
             Keys: session_id, task, history, status, iterations,
             total_tokens, created_at, updated_at, message_count.
 
+        ``session_id`` may be a unique prefix of the id (as printed in
+        listings): an exact match wins, otherwise exactly one session must
+        start with it.
+
         Raises
         ------
         FileNotFoundError
-            If no session with that ID exists.
+            If no session matches, the prefix is ambiguous, or the id is not
+            a plain name (path separators and ".." are refused).
         ValueError
             If the session file is corrupted.
         """
-        path = self._path(session_id)
-        if not path.exists():
+        path = self._resolve(session_id)
+        if path is None:
             raise FileNotFoundError(f"No session found: {session_id}")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -166,7 +171,7 @@ class SessionStore:
             try:
                 raw = json.loads(fp.read_text(encoding="utf-8"))
                 info = _info_from_dict(raw)
-            except (json.JSONDecodeError, KeyError, OSError):
+            except _BAD_SESSION_FILE:
                 continue
             if status and info.status != status:
                 continue
@@ -176,12 +181,16 @@ class SessionStore:
         return infos[:limit]
 
     def delete(self, session_id: str) -> bool:
-        """Delete a session file. Returns *True* if it existed."""
-        path = self._path(session_id)
-        if path.exists():
-            path.unlink()
-            return True
-        return False
+        """Delete a session file. Returns *True* if it existed.
+
+        Accepts a unique id prefix like ``load``; an ambiguous prefix deletes
+        nothing and returns *False*.
+        """
+        path = self._resolve(session_id)
+        if path is None:
+            return False
+        path.unlink()
+        return True
 
     def cleanup(self, max_age_days: int = 30) -> int:
         """Delete sessions older than *max_age_days*. Returns count deleted."""
@@ -193,7 +202,7 @@ class SessionStore:
             try:
                 raw = json.loads(fp.read_text(encoding="utf-8"))
                 updated = datetime.fromisoformat(raw["updated_at"]).timestamp()
-            except (json.JSONDecodeError, KeyError, ValueError, OSError):
+            except _BAD_SESSION_FILE:
                 continue
             if updated < cutoff:
                 fp.unlink(missing_ok=True)
@@ -209,7 +218,7 @@ class SessionStore:
                 raw = json.loads(fp.read_text(encoding="utf-8"))
                 if query_lower in raw.get("task", "").lower():
                     results.append(_info_from_dict(raw))
-            except (json.JSONDecodeError, KeyError, OSError):
+            except _BAD_SESSION_FILE:
                 continue
         results.sort(key=lambda s: s.updated_at, reverse=True)
         return results
@@ -217,12 +226,46 @@ class SessionStore:
     # -- Helpers -----------------------------------------------------------
 
     def _path(self, session_id: str) -> Path:
+        # Every read and write goes through here, so an id can never name a
+        # file outside the store ("..", a separator, a drive letter).
+        if not is_plain_session_id(session_id):
+            raise ValueError(f"Not a valid session id: {session_id!r}")
         return self._dir / f"{session_id}.json"
+
+    def _resolve(self, session_id: str) -> Optional[Path]:
+        """File for an exact id or a unique id prefix, else None."""
+        if not is_plain_session_id(session_id):
+            return None
+        exact = self._path(session_id)
+        if exact.is_file():
+            return exact
+        matches = [fp for fp in self._dir.glob("*.json")
+                   if fp.stem.startswith(session_id)]
+        return matches[0] if len(matches) == 1 else None
 
 
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
+
+# What reading one damaged or foreign .json file can raise.  Listing, search
+# and cleanup skip such a file instead of failing for every other session.
+_BAD_SESSION_FILE = (ValueError, KeyError, TypeError, AttributeError, OSError)
+
+
+def is_plain_session_id(session_id: Any) -> bool:
+    """True for an id that is safe to use as a file name in the store.
+
+    Ids become ``<id>.json`` inside the store directory, so anything that
+    could name a file elsewhere ("..", a path separator, a drive) is refused.
+    """
+    return (
+        isinstance(session_id, str)
+        and bool(session_id.strip())
+        and ".." not in session_id
+        and not any(ch in session_id for ch in '/\\:\x00')
+    )
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()

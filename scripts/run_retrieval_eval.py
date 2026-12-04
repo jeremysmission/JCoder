@@ -6,8 +6,7 @@ question set using the FTS5-based retrieval pipeline.
 
 No LLM/Ollama needed -- this evaluates retrieval quality only.
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/run_retrieval_eval.py [--top-k 10] [--min-quality 0]
 """
 from __future__ import annotations
@@ -115,7 +114,8 @@ def run_eval(
         index_dir = os.environ.get("JCODER_DATA", "data")
 
     # Load the repo index that should answer the JCoder golden set first.
-    cfg = load_config(None)
+    # Embedder and storage settings only: no chat provider is resolved.
+    cfg = load_config(None, resolve_provider=False)
     storage = StorageConfig(index_dir=os.path.join(index_dir, "indexes"))
     dimension = cfg.embedder.dimension or 768
     index = IndexEngine(dimension=dimension, storage=storage)

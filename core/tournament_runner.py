@@ -32,6 +32,7 @@ from core.evolution_runner import (
     EvolutionLedger,
     EvolutionRunner,
 )
+from core.recency import parse_timestamp
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
@@ -165,13 +166,16 @@ class TournamentLedger:
 
         conn.commit()
 
-    def get_history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Get recent tournament results."""
+    def get_history(self, limit: int = 20,
+                    since: Any = None) -> List[Dict[str, Any]]:
+        """Get recent tournament results (``since``: only those started at
+        or after that time; epoch, ISO string or datetime)."""
         rows = self._conn.execute(
             "SELECT tournament_id, started_at, completed_at, num_clones, "
             "champion_id, champion_score, baseline_score, decision, reason "
-            "FROM tournaments ORDER BY started_at DESC LIMIT ?",
-            (min(limit, 500),),
+            "FROM tournaments WHERE started_at >= ? "
+            "ORDER BY started_at DESC LIMIT ?",
+            (parse_timestamp(since) or 0.0, min(limit, 500)),
         ).fetchall()
         return [
             {
@@ -292,18 +296,30 @@ class TournamentRunner:
             eval_fn=eval_fn,
             mutate_fn=mutate_fn,
             regression_fn=regression_fn,
+            min_improvement=min_improvement,
         )
         result.clone_results = clone_results
 
-        # Filter to successful clones only
+        # Filter to successful clones only.  A clone that failed the
+        # regression gate still carries its candidate_score, so it must be
+        # excluded here or it could win the bracket on score alone.
         viable = [
             cr for cr in clone_results
             if cr.cycle.decision != EvolutionDecision.ERROR
+            and cr.cycle.regression_check.get("passed", True)
         ]
 
         if not viable:
-            result.decision = EvolutionDecision.ERROR
-            result.reason = "All clones failed"
+            all_error = all(
+                cr.cycle.decision == EvolutionDecision.ERROR
+                for cr in clone_results
+            )
+            if all_error:
+                result.decision = EvolutionDecision.ERROR
+                result.reason = "All clones failed"
+            else:
+                result.decision = EvolutionDecision.REJECTED
+                result.reason = "No clone passed the regression gate"
             result.completed_at = time.time()
             self._tourn_ledger.record_tournament(result)
             return result
@@ -360,8 +376,14 @@ class TournamentRunner:
         eval_fn: Callable[[Dict[str, Any]], float],
         mutate_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
         regression_fn: Optional[Callable[[float, float], bool]] = None,
+        min_improvement: float = 0.5,
     ) -> List[CloneResult]:
-        """Run N clones in parallel using ThreadPoolExecutor."""
+        """Run N clones in parallel using ThreadPoolExecutor.
+
+        ``min_improvement`` is the tournament's own threshold: without it a
+        clone's cycle record was judged against the default 0.5, and the
+        accepted champion could be logged as "rejected".
+        """
         clone_results: List[CloneResult] = []
 
         def _run_single_clone(clone_idx: int) -> CloneResult:
@@ -377,6 +399,7 @@ class TournamentRunner:
                 eval_fn=eval_fn,
                 mutate_fn=mutate_fn,
                 regression_fn=regression_fn,
+                min_improvement=min_improvement,
             )
             return CloneResult(clone_id=clone_id, cycle=cycle)
 
@@ -402,7 +425,7 @@ class TournamentRunner:
                         reason=f"Clone execution failed: {exc}",
                     )
                     clone_results.append(CloneResult(
-                        clone_id=f"clone_{idx:03d}_error",
+                        clone_id=f"clone_{idx:03d}_error_{uuid.uuid4().hex[:8]}",
                         cycle=error_cycle,
                     ))
 
@@ -457,9 +480,10 @@ class TournamentRunner:
 
         return pool[0], rounds
 
-    def get_history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Get recent tournament history."""
-        return self._tourn_ledger.get_history(limit=limit)
+    def get_history(self, limit: int = 20,
+                    since: Any = None) -> List[Dict[str, Any]]:
+        """Get recent tournament history (optionally only ``since`` a time)."""
+        return self._tourn_ledger.get_history(limit=limit, since=since)
 
     def get_clone_results(self, tournament_id: str) -> List[Dict[str, Any]]:
         """Get clone results for a specific tournament."""

@@ -1,12 +1,11 @@
 """JCoder demo script -- showcase key capabilities.
 
-Runs a scripted walkthrough of JCoder features using mock backends
-so it works on any machine without GPU, Ollama, or network access.
+Runs a scripted walkthrough of JCoder features that asks no model
+anything, so it works on any machine without a GPU, a model server, or
+network access.
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/demo.py
-    python scripts/demo.py --live    # use real Ollama model (if available)
 """
 from __future__ import annotations
 
@@ -288,11 +287,12 @@ def demo_test_count() -> None:
 def main():
     parser = argparse.ArgumentParser(description="JCoder demo walkthrough")
     parser.add_argument("--live", action="store_true",
-                        help="Use real Ollama model instead of mocks")
+                        help="Accepted for old command lines; it changes nothing: "
+                             "no step of this demo contacts a model server")
     args = parser.parse_args()
 
     _banner("JCoder Demo -- Local AI Coding Assistant")
-    print("  Mode:", "LIVE (Ollama)" if args.live else "MOCK (no model needed)")
+    print("  Mode: no model needed (search and checks only)")
     print("  Platform:", sys.platform)
     print("  Python:", sys.version.split()[0])
     print("  Project:", _ROOT)

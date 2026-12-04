@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, List, Optional
 try:
     import pyzstd as zstd
 except Exception:  # pragma: no cover
-    zstd = None
+    try:
+        # Python 3.14+: Zstandard is in the standard library (PEP 784) and
+        # its open() takes the same arguments, so .zst dumps need no extra
+        # package there.
+        from compression import zstd
+    except Exception:
+        zstd = None
 
 try:
     import py7zr
@@ -79,6 +85,16 @@ class ArchiveProcessorMixin:
     def _process_standard_archive(self, fp: Path, run_dir: Path, stats: SanitizationStats) -> None:
         ext = fp.suffix.lower()
         tmp_dir = Path(tempfile.mkdtemp(prefix="jcoder_arc_", dir=str(self.clean_root)))
+        # _process_file() routes by path ("stackexchange" / "reddit") and the
+        # StackExchange site name is the parent folder name. Extracted members
+        # live under a temp folder, so that context is recreated here;
+        # otherwise a zipped Posts.xml is handled as generic XML and lost.
+        extract_dir = tmp_dir
+        for hint in ("stackexchange", "reddit"):
+            if hint in str(fp).lower():
+                extract_dir = tmp_dir / hint / fp.stem
+                extract_dir.mkdir(parents=True, exist_ok=True)
+                break
         try:
             if ext == ".zip":
                 with zipfile.ZipFile(fp, "r") as zf:
@@ -90,7 +106,7 @@ class ArchiveProcessorMixin:
                         stats.compressed_skipped += 1
                         stats.skipped_files.append(f"{fp} [no_supported_members]")
                         return
-                    self._extract_zip_members_safe(zf, wanted, tmp_dir, stats, str(fp))
+                    self._extract_zip_members_safe(zf, wanted, extract_dir, stats, str(fp))
             elif ext in {".tar", ".gz", ".xz"}:
                 try:
                     with tarfile.open(fp, "r:*") as tf:
@@ -100,7 +116,7 @@ class ArchiveProcessorMixin:
                             stats.compressed_skipped += 1
                             stats.skipped_files.append(f"{fp} [no_supported_members]")
                             return
-                        self._extract_tar_members_safe(tf, wanted, tmp_dir, stats, str(fp))
+                        self._extract_tar_members_safe(tf, wanted, extract_dir, stats, str(fp))
                 except tarfile.TarError:
                     stats.compressed_skipped += 1
                     stats.skipped_files.append(f"{fp} [non_tar_stream_unsupported]")

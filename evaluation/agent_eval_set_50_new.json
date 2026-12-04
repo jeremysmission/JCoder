@@ -1,0 +1,752 @@
+[
+  {
+    "id": "rl_001",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write a Python script that loads a base Llama-3-8B model with QLoRA (4-bit NF4 quantization) using bitsandbytes and peft. Configure LoRA with r=16, alpha=32, targeting the q_proj and v_proj attention layers. The model should fit on a single 24GB RTX 3090.",
+    "expected_keywords": ["BitsAndBytesConfig", "load_in_4bit", "bnb_4bit_quant_type", "nf4", "LoraConfig", "get_peft_model", "r=16", "lora_alpha", "target_modules", "q_proj", "v_proj"],
+    "expected_imports": ["from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig", "from peft import LoraConfig, get_peft_model"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_002",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write a data preparation function that converts a list of instruction/response pairs into the ChatML format expected by TRL's SFTTrainer. Each pair is a dict with 'instruction' and 'response' keys. Output a HuggingFace Dataset with a 'text' column containing the formatted conversations.",
+    "expected_keywords": ["Dataset", "from_dict", "ChatML", "<|im_start|>", "system", "user", "assistant", "<|im_end|>", "SFTTrainer"],
+    "expected_imports": ["from datasets import Dataset"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_003",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Implement a DPO (Direct Preference Optimization) training loop using TRL's DPOTrainer. Load a QLoRA model, prepare a preference dataset with 'chosen' and 'rejected' columns, configure DPOConfig with beta=0.1 and gradient_checkpointing enabled, and start training. Handle the reference model correctly.",
+    "expected_keywords": ["DPOTrainer", "DPOConfig", "beta", "chosen", "rejected", "gradient_checkpointing", "ref_model", "peft", "LoraConfig"],
+    "expected_imports": ["from trl import DPOTrainer, DPOConfig", "from peft import LoraConfig"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_004",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write a GRPO (Group Relative Policy Optimization) training script using TRL. Configure it for a coding task where the reward function scores generated code by running test cases. The reward function should return 1.0 for passing tests, 0.5 for syntactically valid but wrong output, and 0.0 for errors. Use group_size=4 and include gradient accumulation.",
+    "expected_keywords": ["GRPOTrainer", "GRPOConfig", "reward_function", "group_size", "gradient_accumulation_steps", "completions", "exec", "syntax"],
+    "expected_imports": ["from trl import GRPOTrainer, GRPOConfig"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_005",
+    "category": "rl_training",
+    "difficulty": "expert",
+    "question": "Write a PPO training loop using TRL's PPOTrainer with a separate reward model. The policy model is QLoRA Llama-3-8B and the reward model is a classifier head on the same base. Implement KL divergence penalty, advantage normalization, and handle OOM errors by catching CUDA out-of-memory exceptions and halving the batch size dynamically.",
+    "expected_keywords": ["PPOTrainer", "PPOConfig", "reward_model", "kl_penalty", "advantage", "normalize", "torch.cuda.OutOfMemoryError", "batch_size", "empty_cache", "value_head"],
+    "expected_imports": ["from trl import PPOTrainer, PPOConfig, AutoModelForCausalLMWithValueHead"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_006",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write a script using Unsloth's FastLanguageModel to load Llama-3-8B with 4-bit quantization 2x faster than standard HuggingFace loading. Apply LoRA adapters and prepare the model for SFT training with Unsloth's optimized SFTTrainer. Set max_seq_length=2048 and use Unsloth's automatic dtype detection.",
+    "expected_keywords": ["FastLanguageModel", "from_pretrained", "max_seq_length", "get_peft_model", "SFTTrainer", "4bit", "unsloth"],
+    "expected_imports": ["from unsloth import FastLanguageModel"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_007",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write code that merges a trained LoRA adapter back into the base model weights, converts the merged model to GGUF format for Ollama deployment, and creates an Ollama Modelfile. Handle the full pipeline: load base + adapter, merge_and_unload, save in float16, then use llama.cpp's convert script to produce a Q4_K_M GGUF.",
+    "expected_keywords": ["merge_and_unload", "save_pretrained", "PeftModel", "convert", "gguf", "Q4_K_M", "quantize", "Modelfile", "ollama"],
+    "expected_imports": ["from peft import PeftModel", "from transformers import AutoModelForCausalLM, AutoTokenizer"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_008",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write a reward model training script that takes a preference dataset (pairs of chosen/rejected responses) and fine-tunes a sequence classification model using AutoModelForSequenceClassification. Include proper data collation where chosen responses get label 1 and rejected get label 0, and use gradient checkpointing to fit on 24GB VRAM.",
+    "expected_keywords": ["AutoModelForSequenceClassification", "gradient_checkpointing", "chosen", "rejected", "labels", "Trainer", "TrainingArguments", "num_labels"],
+    "expected_imports": ["from transformers import AutoModelForSequenceClassification, Trainer, TrainingArguments"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_009",
+    "category": "rl_training",
+    "difficulty": "expert",
+    "question": "Implement an eval-driven training loop that alternates between SFT training epochs and evaluation on a held-out benchmark. After each epoch, run the model against 50 coding questions, compute pass@1 accuracy, and implement early stopping if accuracy drops for 2 consecutive evals (catastrophic forgetting detection). Save checkpoints only when accuracy improves.",
+    "expected_keywords": ["eval_loop", "pass_at_1", "early_stopping", "best_accuracy", "patience", "save_pretrained", "catastrophic_forgetting", "generate", "checkpoint"],
+    "expected_imports": ["from transformers import Trainer, TrainingArguments", "from peft import PeftModel"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_010",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write an FSDP (Fully Sharded Data Parallel) configuration for training a 7B model across two RTX 3090 GPUs. Create the accelerate config YAML that sets FSDP sharding strategy to FULL_SHARD, enables CPU offloading for optimizer states, uses mixed precision bf16, and sets auto_wrap_policy to transformer_based_wrap. Then write the launch command.",
+    "expected_keywords": ["fsdp", "FULL_SHARD", "cpu_offload", "auto_wrap_policy", "transformer_based_wrap", "mixed_precision", "bf16", "accelerate", "num_processes"],
+    "expected_imports": ["from accelerate import Accelerator"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_011",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write a function that loads a JSONL training dataset where each line has 'instruction', 'input', and 'output' fields, validates the entries (non-empty instruction and output, max token length 2048), filters invalid rows with logging, and converts to a HuggingFace Dataset formatted for Alpaca-style SFT training.",
+    "expected_keywords": ["jsonl", "Dataset", "from_dict", "tokenizer", "max_length", "filter", "Alpaca", "Below is an instruction"],
+    "expected_imports": ["from datasets import Dataset", "import json"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_012",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Implement knowledge distillation from a teacher model (GPT-4o via API) to a student model (local Qwen-2.5-7B with LoRA). Write a pipeline that: sends coding questions to the teacher API, collects high-quality responses, filters by test-case validation, formats as instruction-response JSONL, and kicks off SFT training on the student. Include rate limiting for the API calls.",
+    "expected_keywords": ["distillation", "teacher", "student", "openai", "ChatCompletion", "rate_limit", "sleep", "SFTTrainer", "jsonl", "validation"],
+    "expected_imports": ["from openai import OpenAI", "from trl import SFTTrainer"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_013",
+    "category": "rl_training",
+    "difficulty": "expert",
+    "question": "Write an Axolotl YAML configuration for fine-tuning Llama-3-8B on a coding instruction dataset. Configure QLoRA with r=32, FSDP across 2 GPUs, flash attention 2, gradient checkpointing, sample packing enabled, sequence length 4096, cosine learning rate schedule with warmup ratio 0.03, and DeepSpeed ZeRO stage 2. Include the dataset configuration for a local JSONL file with ShareGPT conversation format.",
+    "expected_keywords": ["axolotl", "qlora", "flash_attention", "sample_packing", "fsdp", "deepspeed", "zero2", "cosine", "warmup_ratio", "sharegpt", "sequence_len"],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_014",
+    "category": "rl_training",
+    "difficulty": "intermediate",
+    "question": "Write code that implements LoRA adapter hot-swapping at inference time. Load a base model once, then dynamically load and unload different LoRA adapters (e.g., one for Python code, one for SQL, one for documentation) based on the query category. Use PEFT's adapter management methods to switch without reloading the base model.",
+    "expected_keywords": ["load_adapter", "set_adapter", "disable_adapter", "PeftModel", "adapter_name", "active_adapter"],
+    "expected_imports": ["from peft import PeftModel", "from transformers import AutoModelForCausalLM"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_015",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write a training script that uses mixed precision (bf16) with gradient checkpointing and implements a custom callback that monitors GPU memory usage each step, logs it to a file, and triggers gradient accumulation increase if VRAM usage exceeds 90%. Use torch.cuda.memory_allocated and torch.cuda.max_memory_reserved for monitoring. Target dual RTX 3090 setup.",
+    "expected_keywords": ["bf16", "gradient_checkpointing", "TrainerCallback", "on_step_end", "memory_allocated", "max_memory_reserved", "gradient_accumulation", "cuda"],
+    "expected_imports": ["import torch", "from transformers import TrainerCallback"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_001",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a Python function that calls Ollama's chat API with tool use / function calling. Define two tools: 'read_file' (takes a file path, returns contents) and 'run_python' (takes code string, executes it). Send a user message, parse the tool_calls from the response, execute the appropriate tool, and send the result back for a final answer.",
+    "expected_keywords": ["ollama", "chat", "tools", "function", "type", "parameters", "tool_calls", "name", "arguments"],
+    "expected_imports": ["import ollama"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_002",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Implement a ReAct (Reasoning + Acting) loop for an autonomous coding agent. The agent should: (1) Thought - reason about what to do, (2) Action - call a tool (search_code, read_file, write_file, run_tests), (3) Observation - get the result, and repeat until it reaches a final answer or hits max_iterations=10. Use structured prompting with clear Thought/Action/Observation markers.",
+    "expected_keywords": ["ReAct", "Thought", "Action", "Observation", "max_iterations", "tool", "parse", "loop", "final_answer"],
+    "expected_imports": ["import ollama"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_003",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Build a LangGraph state machine for a code-review agent with these nodes: 'analyze_diff' (reads git diff), 'check_style' (runs linting), 'check_security' (scans for vulnerabilities), 'generate_review' (produces review comments), and 'decide_approval' (approve/request changes). Use conditional edges where the decide node routes back to generate_review if issues are found. Define the state schema with TypedDict.",
+    "expected_keywords": ["StateGraph", "TypedDict", "add_node", "add_edge", "add_conditional_edges", "compile", "START", "END", "state"],
+    "expected_imports": ["from langgraph.graph import StateGraph, START, END"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_004",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a Pydantic model for structured output from an LLM code generation task. The model should validate: 'language' (enum of python/javascript/rust/go), 'code' (non-empty string), 'explanation' (string, max 500 chars), 'imports' (list of strings), 'test_cases' (list of TestCase objects with 'input', 'expected_output', and 'passes' boolean). Then write code that uses Ollama's format parameter to get structured JSON output conforming to this schema.",
+    "expected_keywords": ["BaseModel", "Field", "Literal", "model_json_schema", "format", "ollama", "chat", "validator"],
+    "expected_imports": ["from pydantic import BaseModel, Field", "import ollama"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_005",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Implement an agent memory system with both short-term (conversation buffer with max 20 messages) and long-term (vector store backed by ChromaDB) memory. Short-term memory holds recent conversation turns; when the buffer is full, summarize older messages and store the summary in long-term memory. On each new query, retrieve relevant long-term memories via similarity search and inject them into the system prompt.",
+    "expected_keywords": ["short_term", "long_term", "chromadb", "collection", "add", "query", "summarize", "buffer", "max_messages", "similarity"],
+    "expected_imports": ["import chromadb", "from chromadb.config import Settings"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_006",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a self-healing code generation agent that: (1) generates Python code from a natural language spec, (2) runs the code in a subprocess with a 30-second timeout, (3) if it fails, captures the traceback, sends it back to the LLM with the original spec and the error, (4) retries up to 3 times. Return the final working code or the last error. Use subprocess.run with capture_output.",
+    "expected_keywords": ["subprocess", "run", "timeout", "capture_output", "traceback", "retry", "max_retries", "stderr", "returncode"],
+    "expected_imports": ["import subprocess"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_007",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Implement a Model Context Protocol (MCP) server in Python that exposes two tools: 'query_database' (executes a read-only SQL query against a SQLite DB and returns results as JSON) and 'list_tables' (returns all table names and their schemas). Use the mcp Python SDK with proper tool decorators, input schemas, and error handling. Include the stdio transport setup.",
+    "expected_keywords": ["mcp", "Server", "tool", "stdio", "list_tools", "call_tool", "TextContent", "schema", "sqlite3"],
+    "expected_imports": ["from mcp.server import Server", "from mcp.server.stdio import stdio_server", "import sqlite3"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_008",
+    "category": "agentic_coding",
+    "difficulty": "expert",
+    "question": "Write a DSPy program that uses MIPROv2 optimizer to automatically tune a multi-step coding agent's prompts. The agent has three modules: 'plan' (breaks task into steps), 'code' (generates code for each step), and 'verify' (runs tests). Define the DSPy signatures for each module, create a metric function that scores on test pass rate, and run MIPROv2 optimization with a trainset of 50 coding tasks. Use DSPy's teleprompter interface.",
+    "expected_keywords": ["dspy", "Signature", "Module", "MIPROv2", "Teleprompter", "metric", "trainset", "compile", "forward", "ChainOfThought"],
+    "expected_imports": ["import dspy", "from dspy.teleprompt import MIPROv2"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_009",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a sandboxed code execution environment for an autonomous agent. Use Python's subprocess to run generated code in an isolated process with: (1) a 30-second timeout, (2) memory limit of 512MB via resource module (or psutil on Windows), (3) no network access by dropping capabilities, (4) a temporary directory that is cleaned up after execution. Return stdout, stderr, and exit code.",
+    "expected_keywords": ["subprocess", "Popen", "timeout", "tempfile", "TemporaryDirectory", "resource", "setrlimit", "RLIMIT_AS", "stdout", "PIPE"],
+    "expected_imports": ["import subprocess", "import tempfile"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_010",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Build a multi-agent coordination system where a 'planner' agent breaks a coding task into subtasks, dispatches them to 'worker' agents via an asyncio queue, collects results, and a 'reviewer' agent validates the assembled code. Use asyncio.Queue for inter-agent communication, implement a shared state dict protected by asyncio.Lock, and handle worker failures with retry logic.",
+    "expected_keywords": ["asyncio", "Queue", "Lock", "planner", "worker", "reviewer", "put", "get", "gather", "retry", "shared_state"],
+    "expected_imports": ["import asyncio"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_011",
+    "category": "agentic_coding",
+    "difficulty": "expert",
+    "question": "Implement a LangGraph agent with persistent checkpointing that survives process restarts. Use LangGraph's SqliteSaver for checkpoint persistence. The agent should have a 'research' node, 'code' node, and 'test' node. When resumed from a checkpoint, it should continue from the exact state it was in, including partial tool results and conversation history. Include the interrupt_before mechanism for human-in-the-loop approval before the code node executes.",
+    "expected_keywords": ["StateGraph", "SqliteSaver", "checkpoint", "interrupt_before", "config", "thread_id", "get_state", "update_state", "resume"],
+    "expected_imports": ["from langgraph.graph import StateGraph", "from langgraph.checkpoint.sqlite import SqliteSaver"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_012",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a code generation + test + fix loop where the agent: (1) generates a Python function from a docstring spec, (2) generates pytest tests for that function, (3) runs the tests via subprocess, (4) if tests fail, feeds the function code, test code, and failure output back to the LLM for a fix, (5) repeats until tests pass or max 5 iterations. Track iteration count and which tests passed/failed each round.",
+    "expected_keywords": ["generate", "pytest", "subprocess", "fix", "iteration", "pass", "fail", "traceback", "max_iterations"],
+    "expected_imports": ["import subprocess", "import tempfile"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_013",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Implement structured output extraction from Ollama using the format parameter with a JSON schema. Create a CodeReview Pydantic model with fields: severity (critical/warning/info), file_path (str), line_number (int), issue_description (str), suggested_fix (str), and confidence (float 0-1). Write a function that sends code to Ollama with the schema, parses the response into a list of CodeReview objects, and handles malformed JSON gracefully with a retry.",
+    "expected_keywords": ["ollama", "chat", "format", "model_json_schema", "BaseModel", "parse_raw", "json", "retry", "ValidationError"],
+    "expected_imports": ["import ollama", "from pydantic import BaseModel, Field"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_014",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a self-reflection mechanism for a coding agent. After the agent generates a solution, it should: (1) generate a critique of its own code (checking for edge cases, error handling, efficiency), (2) score itself on a 1-5 scale across three dimensions (correctness, robustness, readability), (3) if any score is below 3, revise the code addressing the specific criticism, (4) repeat until all scores >= 3 or max 3 revisions. Use structured output for the scores.",
+    "expected_keywords": ["self_reflection", "critique", "score", "correctness", "robustness", "readability", "revise", "threshold"],
+    "expected_imports": ["from pydantic import BaseModel"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_015",
+    "category": "agentic_coding",
+    "difficulty": "expert",
+    "question": "Write a GEPA (Grammar-Enhanced Prompt Augmentation) prompt evolution system that maintains a population of system prompts for a coding agent, evaluates each on a benchmark of 20 coding tasks, selects the top-k by pass rate, applies crossover (combining effective sections from two prompts) and mutation (LLM-driven rewording of random sections), and evolves over 10 generations. Track Pareto-optimal prompts across accuracy and token efficiency.",
+    "expected_keywords": ["population", "fitness", "crossover", "mutation", "generation", "selection", "pareto", "tournament", "evolve", "prompt"],
+    "expected_imports": ["import random", "from dataclasses import dataclass"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_016",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write an MCP client in Python that connects to an MCP server over stdio transport, lists available tools, and calls a tool with arguments. Handle the JSON-RPC protocol correctly: send an 'initialize' request, then 'tools/list', then 'tools/call' with the tool name and arguments dict. Parse the response content blocks and extract text results.",
+    "expected_keywords": ["mcp", "ClientSession", "stdio_client", "initialize", "list_tools", "call_tool", "StdioServerParameters"],
+    "expected_imports": ["from mcp import ClientSession", "from mcp.client.stdio import stdio_client"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_017",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Implement a SWE-Agent-style file editing tool for an autonomous coding agent. The tool should support these operations: 'view' (show file with line numbers), 'edit' (replace lines N-M with new content, showing a diff preview), 'search' (grep across files), and 'create' (write a new file). Each operation must validate inputs, handle file-not-found errors, and produce a unified diff string for edit operations. Use difflib for diff generation.",
+    "expected_keywords": ["difflib", "unified_diff", "view", "edit", "search", "create", "line_number", "diff", "validate"],
+    "expected_imports": ["import difflib", "from pathlib import Path"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_018",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Write a resource-limited agent execution framework. The agent gets a budget of: max 50 LLM calls, max 100 tool invocations, max 10 minutes wall clock time, and max 500MB memory. Implement a ResourceTracker class that decorates tool calls and LLM calls, tracks usage, and raises a BudgetExhausted exception when any limit is hit. Include a context manager interface and a usage summary report.",
+    "expected_keywords": ["ResourceTracker", "budget", "BudgetExhausted", "decorator", "llm_calls", "tool_calls", "wall_time", "memory", "context_manager"],
+    "expected_imports": ["import time", "import psutil", "from functools import wraps"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_019",
+    "category": "agentic_coding",
+    "difficulty": "expert",
+    "question": "Build a LangGraph agent that implements plan-and-solve with dynamic replanning. The graph has nodes: 'create_plan' (decomposes task into ordered steps), 'execute_step' (runs current step), 'validate_result' (checks step output), and 'replan' (modifies remaining steps based on what was learned). Use Annotated state fields with add reducers for the step history. Implement a conditional edge from validate_result that routes to replan if validation fails, or to execute_step for the next step, or to END if all steps complete.",
+    "expected_keywords": ["StateGraph", "Annotated", "add", "reducer", "conditional_edges", "plan", "replan", "validate", "execute_step", "steps"],
+    "expected_imports": ["from langgraph.graph import StateGraph, START, END", "from typing import Annotated"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_020",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a function that uses Ollama's chat API to implement a multi-turn conversation with persistent context. The function should maintain a message history list, support system prompts, handle the assistant's response including any tool calls, and implement a sliding window that keeps the last 20 messages plus the system prompt to prevent context overflow. Include token counting estimation using len(text)//4 as a rough heuristic.",
+    "expected_keywords": ["ollama", "chat", "messages", "system", "user", "assistant", "history", "sliding_window", "token_count", "max_context"],
+    "expected_imports": ["import ollama"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_001",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write a Python script that loads a GGUF quantized model using llama-cpp-python and runs inference with KV cache optimization. Configure n_ctx=8192, n_gpu_layers=-1 (offload all layers to GPU), and enable flash attention. Demonstrate how to reuse the KV cache across multiple prompts that share a common prefix by using the cache parameter.",
+    "expected_keywords": ["Llama", "n_ctx", "n_gpu_layers", "flash_attn", "create_chat_completion", "cache", "gguf"],
+    "expected_imports": ["from llama_cpp import Llama"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_002",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Implement speculative decoding using a small draft model (Qwen-2.5-0.5B) and a large target model (Qwen-2.5-7B) with vLLM. Write a function that: (1) generates N candidate tokens from the draft model, (2) verifies them in a single forward pass of the target model, (3) accepts matching tokens and rejects from the first mismatch, (4) samples a correction token from the adjusted distribution. Include the acceptance probability calculation.",
+    "expected_keywords": ["speculative", "draft", "target", "verify", "accept", "reject", "candidate", "probability", "vllm", "SamplingParams"],
+    "expected_imports": ["from vllm import LLM, SamplingParams"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_003",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write code that quantizes a HuggingFace model to 4-bit using AutoGPTQ. Load the model, provide a calibration dataset (128 samples from C4), run quantization with group_size=128 and desc_act=True, save the quantized model, and then load it back for inference. Compare the model size before and after quantization.",
+    "expected_keywords": ["AutoGPTQ", "BaseQuantizeConfig", "quantize", "group_size", "desc_act", "calibration", "save_quantized", "bits"],
+    "expected_imports": ["from auto_gptq import AutoGPTQForCausalLM, BaseQuantizeConfig"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_004",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Write a vLLM server configuration and launch script that serves a Mixtral-8x7B MoE model across two RTX 3090 GPUs with tensor parallelism. Configure the server with: max_model_len=32768, gpu_memory_utilization=0.90, enable prefix caching for KV cache reuse, enforce eager mode for debugging, and set up the OpenAI-compatible API endpoint. Include a client script that queries the server.",
+    "expected_keywords": ["vllm", "serve", "tensor_parallel_size", "gpu_memory_utilization", "max_model_len", "enable_prefix_caching", "enforce_eager", "api_server"],
+    "expected_imports": ["from vllm import LLM, SamplingParams"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_005",
+    "category": "ai_frontier",
+    "difficulty": "expert",
+    "question": "Implement model merging using the DARE-TIES method to combine two fine-tuned LoRA adapters (one for code, one for math) into a single model. Write code that: (1) loads both adapters, (2) applies DARE sparsification with a drop rate of 0.3, (3) resolves sign conflicts using the TIES trim-elect-merge strategy, (4) creates the merged model with configurable weight ratios, and (5) saves the result. Use the mergekit library or implement the algorithm manually.",
+    "expected_keywords": ["DARE", "TIES", "merge", "sparsify", "drop_rate", "sign_conflict", "trim", "elect", "weight_ratio", "delta"],
+    "expected_imports": ["from peft import PeftModel", "import torch"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_006",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write code that enables Flash Attention 2 for a HuggingFace model and benchmarks the speedup. Load the same model twice: once with standard attention and once with attn_implementation='flash_attention_2' in bf16. Run inference on the same 2048-token input 10 times each, measure average latency, peak memory, and tokens/second. Print a comparison table.",
+    "expected_keywords": ["flash_attention_2", "attn_implementation", "torch.cuda.Event", "elapsed_time", "memory_allocated", "bf16", "benchmark"],
+    "expected_imports": ["from transformers import AutoModelForCausalLM", "import torch"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_007",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Implement RoPE (Rotary Position Embedding) scaling to extend a model's context window from 4K to 32K tokens using the YaRN (Yet another RoPE extensioN) method. Write code that modifies the model's rope_scaling config with type='yarn', factor=8.0, and the correct attention_factor. Load the model with the extended config, verify it handles a 16K token input without errors, and compare perplexity against the unmodified model on a long document.",
+    "expected_keywords": ["rope_scaling", "yarn", "factor", "attention_factor", "original_max_position_embeddings", "config", "perplexity", "long_context"],
+    "expected_imports": ["from transformers import AutoModelForCausalLM, AutoConfig"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_008",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write a Python function that creates multimodal embeddings using a CLIP model. The function should accept either text or an image (or both), encode them into the shared embedding space, and compute cosine similarity between text and image embeddings. Demonstrate with an example that computes similarity between 3 text descriptions and 1 image to find the best matching description.",
+    "expected_keywords": ["CLIPModel", "CLIPProcessor", "get_text_features", "get_image_features", "cosine_similarity", "normalize", "embeddings"],
+    "expected_imports": ["from transformers import CLIPModel, CLIPProcessor", "from PIL import Image"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_009",
+    "category": "ai_frontier",
+    "difficulty": "expert",
+    "question": "Implement a MAP-Elites quality-diversity algorithm for evolving system prompts. The behavior space is a 2D grid where axes are 'verbosity' (token count buckets: <100, 100-300, 300+) and 'style' (formal/casual/technical). Each cell holds the best-performing prompt for that niche. Write code that: (1) initializes the archive with random prompts, (2) selects parents from the archive, (3) mutates via LLM rewording, (4) evaluates on coding tasks, (5) places in the correct cell if it beats the existing occupant. Run for 50 generations.",
+    "expected_keywords": ["MAP_Elites", "archive", "grid", "behavior", "niche", "fitness", "mutate", "select", "generation", "quality_diversity"],
+    "expected_imports": ["import numpy as np", "from dataclasses import dataclass"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_010",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Write code to build a knowledge graph from extracted entities and relations, then use it to augment RAG retrieval (GraphRAG pattern). Use networkx to construct the graph from (subject, relation, object) triples extracted by an LLM. Implement a retrieval function that: (1) finds entities mentioned in the query, (2) traverses 2-hop neighborhood in the graph, (3) collects relevant triples, (4) formats them as context to prepend to the retrieved chunks before sending to the LLM.",
+    "expected_keywords": ["networkx", "DiGraph", "add_edge", "neighbors", "bfs", "triples", "entity", "relation", "subgraph", "context"],
+    "expected_imports": ["import networkx as nx"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_011",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write a script that loads a vision-language model (LLaVA or Qwen-VL) using transformers and performs visual question answering. The script should: load the model and processor, accept an image path and a question, preprocess the image, run inference with the visual tokens and text prompt, and decode the response. Handle both local images and URLs. Include GPU memory estimation to check if the model fits on a 24GB card.",
+    "expected_keywords": ["AutoProcessor", "LlavaForConditionalGeneration", "image", "pixel_values", "generate", "decode", "visual", "question"],
+    "expected_imports": ["from transformers import AutoProcessor, LlavaForConditionalGeneration", "from PIL import Image"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_012",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Implement a compound AI system that routes queries to different specialized models based on query classification. Write a router that: (1) classifies the incoming query as 'code', 'math', 'general', or 'retrieval' using a small classifier model, (2) routes to the appropriate backend (Ollama for code/math with different models, RAG pipeline for retrieval, generic chat for general), (3) implements fallback logic if the primary model is unavailable, (4) tracks latency and accuracy per route for adaptive routing weights.",
+    "expected_keywords": ["router", "classify", "route", "fallback", "latency", "accuracy", "adaptive", "weight", "backend", "model"],
+    "expected_imports": ["import ollama", "from dataclasses import dataclass"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_013",
+    "category": "ai_frontier",
+    "difficulty": "expert",
+    "question": "Write a self-play training data generation pipeline where a model plays both sides of a coding interview. Model-A generates a coding problem, Model-B solves it, Model-A evaluates the solution by running test cases, and the (problem, solution, evaluation) triple is scored. Solutions scoring > 0.8 become training data for the next iteration. Implement with two Ollama model instances and include the quality filter, deduplication via hash, and JSONL output. Run for 100 iterations.",
+    "expected_keywords": ["self_play", "generate_problem", "solve", "evaluate", "test_cases", "score", "filter", "dedup", "hash", "jsonl", "iteration"],
+    "expected_imports": ["import ollama", "import hashlib", "import json"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_014",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write code to compare AWQ vs GPTQ vs NF4 quantization of the same 7B model. For each method, load the quantized model, measure: (1) model size on disk, (2) GPU VRAM usage, (3) inference latency on a standardized prompt, (4) perplexity on a 100-sample eval set. Output a comparison table as a pandas DataFrame. Use the appropriate libraries for each quantization format.",
+    "expected_keywords": ["AWQ", "GPTQ", "NF4", "BitsAndBytesConfig", "quantize", "perplexity", "latency", "memory", "comparison", "DataFrame"],
+    "expected_imports": ["import torch", "import pandas as pd", "from transformers import AutoModelForCausalLM, BitsAndBytesConfig"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_015",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Implement a Mixture of Experts (MoE) inference optimization for a Mixtral-style model using vLLM. Write code that: (1) profiles which experts are activated for different query types, (2) implements expert pre-loading where frequently-used experts stay in GPU memory while rare ones are offloaded to CPU, (3) tracks expert activation statistics over a sliding window of 1000 queries, and (4) dynamically adjusts the GPU/CPU expert partition every 100 queries based on activation frequency. Target dual RTX 3090 with combined 48GB VRAM.",
+    "expected_keywords": ["MoE", "expert", "router", "activation", "offload", "gpu_memory", "cpu_offload", "sliding_window", "frequency", "partition"],
+    "expected_imports": ["from vllm import LLM, SamplingParams", "import torch"],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  }
+]

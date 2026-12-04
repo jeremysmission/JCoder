@@ -1,5 +1,5 @@
 """
-Tool Definitions: Types, Safety, Caching, Validation
+Tool Definitions: Types, Caching, Validation
 -----------------------------------------------------
 Shared types and utility functions used by the tool system.
 """
@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json as _json
-import re
-import shlex
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Tuple
 
 from agent.tool_schemas import TOOL_PARAM_SCHEMAS
 
@@ -22,74 +20,6 @@ from agent.tool_schemas import TOOL_PARAM_SCHEMAS
 # ---------------------------------------------------------------------------
 
 MAX_OUTPUT_BYTES = 100_000
-
-
-# ---------------------------------------------------------------------------
-# Safety
-# ---------------------------------------------------------------------------
-
-_BLOCKED_COMMANDS = frozenset({
-    "format", "diskpart", "shutdown", "reboot", "poweroff",
-    "mkfs", "dd", "fdisk", "parted",
-    "cipher", "bcdedit", "bootrec",
-    "shred", "cfdisk", "sfdisk", "badblocks",
-})
-
-_BLOCKED_PATTERNS = [
-    re.compile(r"rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+)?/\s*$"),
-    re.compile(r"del\s+/[sS]\s+/[qQ]\s+[A-Z]:\\", re.IGNORECASE),
-    re.compile(r":\(\)\{.*:\|:&.*\};:"),
-    re.compile(r">\s*/dev/sd[a-z]"),
-]
-
-
-def _split_command_args(command: str) -> list[str]:
-    """Split a command string into argv, handling both Unix and Windows."""
-    try:
-        return shlex.split(command, posix=True)
-    except ValueError:
-        return shlex.split(command, posix=False)
-
-
-def _is_within_directory(path: str, allowed_dir: str) -> bool:
-    """Check if a resolved path is within an allowed directory."""
-    import os
-    norm_path = os.path.normcase(os.path.normpath(path))
-    norm_dir = os.path.normcase(os.path.normpath(allowed_dir))
-    return norm_path == norm_dir or norm_path.startswith(norm_dir + os.sep)
-
-
-_SHELL_OPERATORS = re.compile(r"[;&|]|&&|\|\|")
-
-
-def _is_command_safe(command: str) -> tuple[bool, str]:
-    """Check if a command is safe to execute."""
-    stripped = command.strip()
-    if not stripped:
-        return False, "Empty command"
-
-    # Block shell operators (&&, ||, ;, |) -- subprocess runs without shell
-    if _SHELL_OPERATORS.search(stripped):
-        return False, "Shell operator detected -- use separate commands"
-
-    try:
-        tokens = _split_command_args(stripped)
-    except ValueError:
-        tokens = stripped.split()
-
-    if not tokens:
-        return False, "Could not parse command"
-
-    first_token = tokens[0].lower()
-    base = first_token.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    if base in _BLOCKED_COMMANDS:
-        return False, f"Blocked command: '{base}'"
-
-    for pat in _BLOCKED_PATTERNS:
-        if pat.search(stripped):
-            return False, f"Blocked pattern: {pat.pattern}"
-
-    return True, ""
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +124,9 @@ def _validate_tool_args(
     properties = schema.get("properties", {})
     required = set(schema.get("required", []))
 
+    # null means "not given": models send it for parameters they leave out
+    arguments = {k: v for k, v in arguments.items() if v is not None}
+
     missing = required - set(arguments.keys())
     if missing:
         return False, f"Missing required parameters: {', '.join(sorted(missing))}", arguments
@@ -207,15 +140,25 @@ def _validate_tool_args(
 
         if expected_type == "integer" and isinstance(value, str):
             try:
-                value = int(value)
-            except (ValueError, TypeError):
+                value = int(float(value)) if "." in value else int(value)
+            except (ValueError, TypeError, OverflowError):
                 return False, f"Parameter '{key}' must be integer, got '{value}'", arguments
         elif expected_type == "integer" and isinstance(value, float):
             value = int(value)
+        elif expected_type == "integer" and not isinstance(value, int):
+            return False, f"Parameter '{key}' must be integer", arguments
+        elif expected_type == "string" and isinstance(value, (dict, list)):
+            value = _json.dumps(value)
         elif expected_type == "string" and not isinstance(value, str):
             value = str(value)
         elif expected_type == "boolean" and isinstance(value, str):
-            value = value.lower() in ("true", "1", "yes")
+            value = value.strip().lower() in ("true", "1", "yes")
+        elif expected_type == "boolean" and not isinstance(value, bool):
+            value = bool(value)
+        elif expected_type == "array" and isinstance(value, str):
+            value = [value]
+        elif expected_type == "array" and not isinstance(value, list):
+            return False, f"Parameter '{key}' must be a list", arguments
 
         cleaned[key] = value
 

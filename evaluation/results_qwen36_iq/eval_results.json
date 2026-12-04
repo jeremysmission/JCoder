@@ -1,0 +1,342 @@
+[
+  {
+    "question_id": "iq_verbal_001",
+    "category": "verbal_analogy",
+    "score": 0.5,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.5
+    },
+    "answer": "The answer is **Student**.\n\n### Explanation\nThis is a standard analogy based on the relationship between a professional and the person they serve or instruct:\n*   A **Doctor** provides medical care to a **Patient**.\n*   A **Teacher** provides education/instruction to a **Student**.\n\n### Code Example (Python)\nIf you were implementing this logic in a simple class structure:\n\n```python\nclass Professional:\n    def __init__(self, role):\n        self.role = role\n\nclass Doctor(Professional):\n    def serve(self, person):\n        return f\"{self.role} treats {person}\"\n\nclass Teacher(Professional):\n    def serve(self, person):\n        return f\"{self.role} teaches {person}\"\n\n# Usage\ndoc = Doctor(\"Doctor\")\nprint(doc.serve(\"Patient\"))  # Output: Doctor treats Patient\n\nteacher = Teacher(\"Teacher\")\nprint(teacher.serve(\"Student\"))  # Output: Teacher teaches Student\n```",
+    "elapsed_s": 59.084,
+    "tokens_used": 274,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_002",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "The answer is **Screw**.\n\n### Explanation\nThis is a functional analogy based on the relationship between a tool and the object it is primarily designed to manipulate or install.\n\n*   A **Hammer** is the tool used to drive a **Nail**.\n*   A **Screwdriver** is the tool used to drive a **Screw**.\n\n### Code Example (Python)\nIf you were modeling this relationship in code, you might represent it as a dictionary mapping tools to their corresponding fasteners:\n\n```python\n# Mapping tools to their primary fasteners\ntool_to_fastener = {\n    \"Hammer\": \"Nail\",\n    \"Screwdriver\": \"Screw\",\n    \"Wrench\": \"Nut\"\n}\n\n# Completing the analogy programmatically\ndef complete_analogy(tool1, fastener1, tool2, mapping):\n    \"\"\"\n    Returns the fastener associated with tool2 based on the mapping.\n    \"\"\"\n    return mapping.get(tool2, \"Unknown\")\n\n# Usage\nresult = complete_analogy(\"Hammer\", \"Nail\", \"Screwdriver\", tool_to_fastener)\nprint(f\"Screwdriver is to {result}\")  # Output: Screwdriver is to Screw\n```",
+    "elapsed_s": 100.391,
+    "tokens_used": 332,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_003",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "The answer is **Hear**.\n\n### Explanation\nThis is a functional analogy:\n*   The **Eye** is the organ used for the sense of **Sight** (to See).\n*   The **Ear** is the organ used for the sense of **Hearing** (to Hear).\n\n### Code Example (Python)\nIf you were implementing this logic in a simple dictionary mapping organs to their functions:\n\n```python\n# Mapping organs to their primary sensory functions\norgan_functions = {\n    \"Eye\": \"See\",\n    \"Ear\": \"Hear\",\n    \"Nose\": \"Smell\",\n    \"Tongue\": \"Taste\",\n    \"Skin\": \"Touch\"\n}\n\n# Completing the analogy\ndef complete_analogy(organ1, function1, organ2):\n    \"\"\"\n    Finds the function for organ2 based on the pattern established by organ1 and function1.\n    In this specific case, it simply looks up the known function for organ2.\n    \"\"\"\n    return organ_functions.get(organ2, \"Unknown\")\n\nresult = complete_analogy(\"Eye\", \"See\", \"Ear\")\nprint(f\"Eye is to See as Ear is to {result}\")\n# Output: Eye is to See as Ear is to Hear\n```",
+    "elapsed_s": 69.956,
+    "tokens_used": 343,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_004",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "The answer is **Stars**.\n\n### Explanation\nThis is a part-to-whole analogy:\n*   A **Platoon** is a military unit composed of **Soldiers**.\n*   A **Constellation** is a group of **Stars** that form a recognizable pattern in the sky.\n\n### Code Example (Python)\nIf you were modeling this relationship in code, you might represent it as follows:\n\n```python\nclass Platoon:\n    def __init__(self, soldiers: list):\n        self.soldiers = soldiers\n\nclass Constellation:\n    def __init__(self, stars: list):\n        self.stars = stars\n\n# Example usage\nmy_platoon = Platoon(soldiers=[\"Soldier A\", \"Soldier B\"])\nmy_constellation = Constellation(stars=[\"Sirius\", \"Betelgeuse\"])\n\nprint(f\"Platoon contains: {my_platoon.soldiers}\")\nprint(f\"Constellation contains: {my_constellation.stars}\")\n```",
+    "elapsed_s": 100.526,
+    "tokens_used": 283,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_005",
+    "category": "verbal_analogy",
+    "score": 0.3333,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.3333333333333333,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.3333
+    },
+    "answer": "The answer is **Mountains**.\n\n### Explanation\nAn **archipelago** is a group or chain of **islands**. Similarly, a **mountain range** is a group or chain of **mountains**.\n\n*   **Archipelago** : **Islands** :: **Mountain Range** : **Mountains**\n\n### Code Example (Python)\nIf you were modeling this relationship in code, you might represent it as a dictionary mapping collective nouns to their constituent parts:\n\n```python\n# Mapping collective geographical features to their individual components\ngeographical_analogy = {\n    \"Archipelago\": \"Islands\",\n    \"Mountain Range\": \"Mountains\",\n    \"Forest\": \"Trees\",\n    \"Flock\": \"Birds\"\n}\n\n# Retrieve the answer\nanswer = geographical_analogy.get(\"Mountain Range\")\nprint(f\"Mountain Range is to {answer}\")\n```\n\n**Output:**\n```\nMountain Range is to Mountains\n```",
+    "elapsed_s": 52.286,
+    "tokens_used": 275,
+    "passed": false
+  },
+  {
+    "question_id": "iq_verbal_006",
+    "category": "verbal_analogy",
+    "score": 0.6667,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6666666666666666,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.6667
+    },
+    "answer": "The answer is **Painting** (or **Painted Work**).\n\n### Explanation\n\n*   **Palimpsest**: A manuscript page from which the text has been scraped or washed off so that the page can be used again. The original text often remains faintly visible beneath the new writing.\n*   **Pentimento**: A visible trace of earlier painting beneath a layer of paint in a picture. It occurs when the underlying layer of paint (usually darker) slowly shows through the upper layer (usually lighter) as the upper layer becomes more transparent with age.\n\n**The Analogy:**\nJust as a **palimpsest** reveals hidden previous layers of text in a **manuscript**, **pentimento** reveals hidden previous layers of paint in a **painting**.\n\n### Code Example (Conceptual Representation)\n\nWhile this is a linguistic/artistic analogy, here is a Python class structure that conceptually models the relationship:\n\n```python\nclass Artwork:\n    def __init__(self, medium):\n        self.medium = medium\n        self.layers = []\n\n    def add_layer(self, content):\n        self.layers.append(content)\n\n    def reveal_hidden(self):\n        \"\"\"Simulates the revealing of underlying layers.\"\"\"\n        if len(self.layers) > 1:\n            return self.layers[0]  # The original/hidden layer\n        return None\n\nclass Manuscript(Artwork):\n    def __init__(self):\n        super().__init__(\"Text\")\n    \n    def create_palimpsest(self):\n        \"\"\"A palimpsest is a manuscript with scraped/overwritten text.\"\"\"\n        self.add_layer(\"Original Text\")\n        self.add_layer(\"New Text\")\n        return self.reveal_hidden()\n\nclass Painting(Artwork):\n    def __init__(self):\n        super().__init__(\"Paint\")\n    \n    def create_pentimento(self):\n        \"\"\"Pentimento is a painting with visible underlying paint layers.\"\"\"\n        self.add_layer(\"Initial Sketch/Paint\")\n        self.add_layer(\"Final Paint Layer\")\n        return self.reveal_hidden()\n\n# Usage\nms = Manuscript()\nprint(f\"Palimpsest reveals: {ms.create_palimpsest()}\")\n\npt = Painting()\nprint(f\"Pentimento reveals: {pt.create_pentimento()}\")\n```\n\n### Sources\n*   *Oxford English Dictionary*: Definitions of \"palimpsest\" and \"pentimento.\"\n*   *Art History Context*: Pentimento is a term specifically used in the conservation and analysis of paintings (e.g., works by Caravaggio, Rembrandt).",
+    "elapsed_s": 90.145,
+    "tokens_used": 619,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_007",
+    "category": "verbal_analogy",
+    "score": 0.75,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.75,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.75
+    },
+    "answer": "The answer is **Validity** (or **Truth**).\n\n### Explanation\n\nThis analogy relies on the relationship between a word and the quality it negates or questions:\n\n1.  **Apocryphal** describes a story or statement that is of doubtful authenticity or genuineness. It casts doubt on whether something is **Authentic**.\n2.  **Specious** describes an argument or proposition that is seemingly plausible but actually wrong. It casts doubt on whether something is **Valid** or **True**.\n\nTherefore:\n*   Apocryphal $\\rightarrow$ Questions **Authenticity**\n*   Specious $\\rightarrow$ Questions **Validity** (or Truth)\n\n### Code Example (Python)\n\nWhile this is a linguistic analogy, you can represent this relationship in code using a dictionary mapping words to their conceptual opposites or questioned attributes:\n\n```python\n# Define the analogy relationships\nanalogy_map = {\n    \"Apocryphal\": \"Authenticity\",\n    \"Specious\": \"Validity\"  # or \"Truth\"\n}\n\ndef complete_analogy(word):\n    \"\"\"Returns the attribute questioned by the given adjective.\"\"\"\n    return analogy_map.get(word, \"Unknown\")\n\n# Test the analogy\nprint(f\"Apocryphal is to {complete_analogy('Apocryphal')}\")\nprint(f\"Specious is to {complete_analogy('Specious')}\")\n```\n\n### Output\n```\nApocryphal is to Authenticity\nSpecious is to Validity\n```\n\n### Source\n*   Merriam-Webster: *Apocryphal* \u2013 \"of doubtful authenticity.\"\n*   Merriam-Webster: *Specious* \u2013 \"having a false appearance of truth or validity.\"",
+    "elapsed_s": 43.301,
+    "tokens_used": 450,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_001",
+    "category": "word_problem",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "5",
+    "elapsed_s": 47.582,
+    "tokens_used": 93,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_002",
+    "category": "word_problem",
+    "score": 0.5,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.5
+    },
+    "answer": "$0.05",
+    "elapsed_s": 11.576,
+    "tokens_used": 98,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_003",
+    "category": "word_problem",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "47",
+    "elapsed_s": 66.519,
+    "tokens_used": 112,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_004",
+    "category": "word_problem",
+    "score": 0.7143,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.7142857142857143,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.7143
+    },
+    "answer": "This is a classic riddle that relies on a logical fallacy in how the numbers are added. There is no missing dollar.\n\n### The Error\nThe error lies in adding the bellboy's $2 to the $27 paid by the guests. These two amounts represent different things and should not be added together to equal the original $30.\n\n*   The **$27** is the total amount the guests *paid*.\n*   The **$2** is part of that $27 (kept by the bellboy).\n*   The **$25** is the other part of that $27 (kept by the hotel).\n\nAdding the bellboy's tip ($2) to the total paid ($27) is double-counting. You should instead subtract the tip from the total paid to see what the hotel kept, or add the tip to the hotel's keep to see the total paid.\n\n### Correct Accounting\n\nLet's track the flow of the original $30:\n\n1.  **Guests pay:** $30 total ($10 each).\n2.  **Hotel keeps:** $25.\n3.  **Refund issued:** $5.\n4.  **Bellboy keeps:** $2.\n5.  **Guests receive back:** $3 ($1 each).\n\n**Where is the money now?**\n*   Hotel: $25\n*   Bellboy: $2\n*   Guests: $3\n*   **Total:** $25 + $2 + $3 = **$30**\n\n**Alternative View (Net Cost):**\n*   Each guest paid $10 and got $1 back, so each paid **$9**.\n*   Total paid by guests: $9 \u00d7 3 = **$27**.\n*   This $27 is split between the Hotel ($25) and the Bellboy ($2).\n*   $25 + $2 = **$27**.\n\nThe riddle tricks you by asking you to add $27 (what was paid) and $2 (what was kept from that payment), which results in $29. This is meaningless. The correct equation is:\n\n$$ \\text{Total Paid} = \\text{Hotel Keep} + \\text{Bellboy Keep} $$\n$$ 27 = 25 + 2 $$\n\nOr, to reconcile with the original $30:\n\n$$ \\text{Original Total} = \\text{Hotel Keep} + \\text{Bellboy Keep} + \\text{Guest Refund} $$\n$$ 30 = 25 + 2 + 3 $$\n\n### Code Verification\n\nHere is a simple Python script to verify the accounting:\n\n```python\n# Initial state\ninitial_payment = 30\nroom_cost = 25\nrefund_amount = initial_payment - room_cost  # $5\n\n# Bellboy actions\nbellboy_kept = 2\nguest_refund = refund_amount - bellboy_kept  # $3\n\n# Final state\nhotel_kept = room_cost\nguests_paid_net = initial_payment - guest_refund  # $27\n\n# Verification\nprint(f\"Hotel kept: ${hotel_kept}\")\nprint(f\"Bellboy kept: ${bellboy_kept}\")\nprint(f\"Guests got back: ${guest_refund}\")\nprint(f\"Total accounted for: ${hotel_kept + bellboy_kept + guest_refund}\")\n\n# Check the net payment\nprint(f\"\\nGuests net payment: ${guests_paid_net}\")\nprint(f\"Does net payment equal Hotel + Bellboy? {guests_paid_net == hotel_kept + bellboy_kept}\")\n```\n\n**Output:**\n```\nHotel kept: $25\nBellboy kept: $2\nGuests got back: $3\nTotal accounted for: $30\n\nGuests net payment: $27\nDoes net payment equal Hotel + Bellboy? True\n```\n\n### Conclusion\nThe \"missing dollar\" is an illusion created by adding the bellboy's $2 to the $27 paid by the guests. The $2 is already included in the $27. The correct sum is $25 (hotel) + $2 (bellboy) + $3 (returned to guests) = $30.",
+    "elapsed_s": 107.808,
+    "tokens_used": 1061,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_005",
+    "category": "word_problem",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "To measure exactly 45 minutes using two non-uniform ropes that each take 60 minutes to burn, follow these steps:\n\n### Method\n\n1.  **Start:** Light **Rope A** at **both ends** and **Rope B** at **one end** simultaneously.\n2.  **Wait for Rope A to finish:** Rope A will burn out in exactly **30 minutes** (since burning from both ends halves the time, regardless of non-uniformity).\n3.  **Light the other end of Rope B:** At the exact moment Rope A finishes (30 minutes elapsed), light the **other end** of Rope B.\n    *   *Note:* Rope B has been burning for 30 minutes from one end, so it has 30 minutes of burn time remaining. Lighting the other end causes the remaining portion to burn in half the time.\n4.  **Wait for Rope B to finish:** Rope B will now burn out in exactly **15 minutes**.\n5.  **Total Time:** 30 minutes (from step 2) + 15 minutes (from step 4) = **45 minutes**.\n\n### Why This Works\n\n*   **Non-uniformity:** The key insight is that while the burn rate is not constant along the length, the *total time* is fixed. Burning a rope from both ends ensures that the two flames meet after exactly half the total time, regardless of where the faster or slower sections are located.\n*   **Step 1:** Rope A burns from both ends \u2192 60 / 2 = 30 minutes.\n*   **Step 2:** Rope B has burned for 30 minutes from one end, leaving 30 minutes of burn time. Lighting the second end halves the remaining time \u2192 30 / 2 = 15 minutes.\n*   **Total:** 30 + 15 = 45 minutes.\n\n### Pseudocode Representation\n\n```python\ndef measure_45_minutes(rope_a, rope_b):\n    \"\"\"\n    Simulates the logic of measuring 45 minutes using two non-uniform ropes.\n    \"\"\"\n    # Step 1: Light Rope A at both ends, Rope B at one end\n    rope_a.light_end(0)\n    rope_a.light_end(1)\n    rope_b.light_end(0)\n    \n    # Wait for Rope A to burn out (30 minutes)\n    rope_a.wait_until_burnt_out()\n    \n    # Step 2: Light the other end of Rope B\n    rope_b.light_end(1)\n    \n    # Wait for Rope B to burn out (15 minutes)\n    rope_b.wait_until_burnt_out()\n    \n    # Total time elapsed: 30 + 15 = 45 minutes\n    return 45\n```\n\n### Source\nThis is a classic logic puzzle often attributed to various sources, including *The New York Times* and various coding interview preparation guides (e.g., *Cracking the Coding Interview*).",
+    "elapsed_s": 86.964,
+    "tokens_used": 757,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_006",
+    "category": "word_problem",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.303,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_001",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.261,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_002",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.261,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_003",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.252,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_004",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.265,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_005",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.267,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_006",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.293,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_007",
+    "category": "spatial_reasoning",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 122.29,
+    "tokens_used": 0,
+    "passed": false
+  }
+]

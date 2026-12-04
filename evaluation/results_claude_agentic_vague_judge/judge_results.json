@@ -1,0 +1,242 @@
+[
+  {
+    "question_id": "agent_vague_001",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.88,
+    "judge_score": 0.52,
+    "judge_subscores": {
+      "correctness": 5,
+      "completeness": 5,
+      "code_quality": 5,
+      "practical_utility": 6,
+      "would_execute": 5,
+      "brief_rationale": "Without the original question text, it's impossible to fully assess correctness or completeness; the response describes a reasonable RAG diagnostics tool with tests but we can only evaluate the summary, not actual code quality or whether it truly addresses the ask."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.88
+    },
+    "delta": -0.36,
+    "elapsed_s": 9.2
+  },
+  {
+    "question_id": "agent_vague_002",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.44,
+    "judge_score": 0.64,
+    "judge_subscores": {
+      "correctness": 8,
+      "completeness": 7,
+      "code_quality": 5,
+      "practical_utility": 7,
+      "would_execute": 5,
+      "brief_rationale": "Sound resilience strategy (retry with backoff, checkpointing, resume) but no actual code shown to verify implementation details, and the original question is missing making completeness hard to fully assess."
+    },
+    "keyword_subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.44
+    },
+    "delta": 0.2,
+    "elapsed_s": 9.6
+  },
+  {
+    "question_id": "agent_vague_003",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.13,
+    "judge_score": 0.0,
+    "judge_subscores": {
+      "correctness": 0,
+      "completeness": 0,
+      "code_quality": 0,
+      "practical_utility": 0,
+      "would_execute": 0,
+      "brief_rationale": "Response timed out with no content provided."
+    },
+    "keyword_subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.1,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.13
+    },
+    "delta": -0.13,
+    "elapsed_s": 6.9
+  },
+  {
+    "question_id": "agent_vague_004",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.72,
+    "judge_score": 0.52,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 5,
+      "code_quality": 6,
+      "practical_utility": 5,
+      "would_execute": 4,
+      "brief_rationale": "Reasonable layered architecture for hallucination detection, but the grounding check is naive (substring matching isn't real NLI), the response is truncated mid-code, and the regex-based claim extraction would produce noisy/unreliable results in practice."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.4,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.72
+    },
+    "delta": -0.2,
+    "elapsed_s": 9.7
+  },
+  {
+    "question_id": "agent_vague_005",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.79,
+    "judge_score": 0.58,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 5,
+      "code_quality": 6,
+      "practical_utility": 6,
+      "would_execute": 6,
+      "brief_rationale": "The response describes a reasonable A/B chunking infrastructure with clear architecture, but without the original question it's hard to fully assess correctness/completeness; the design is sensible with pluggable strategies and metrics, though only summaries are shown rather than full implementations."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.3,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.79
+    },
+    "delta": -0.21,
+    "elapsed_s": 8.1
+  },
+  {
+    "question_id": "agent_vague_006",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.26,
+    "judge_score": 0.6,
+    "judge_subscores": {
+      "correctness": 7,
+      "completeness": 6,
+      "code_quality": 5,
+      "practical_utility": 7,
+      "would_execute": 5,
+      "brief_rationale": "Clear root cause analysis and scoped fix strategy for missing filter signals in routing gates, but without the original question or actual code changes, correctness and completeness can only be partially assessed."
+    },
+    "keyword_subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.2,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.26
+    },
+    "delta": 0.34,
+    "elapsed_s": 7.7
+  },
+  {
+    "question_id": "agent_vague_007",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.26,
+    "judge_score": 0.62,
+    "judge_subscores": {
+      "correctness": 7,
+      "completeness": 7,
+      "code_quality": 5,
+      "practical_utility": 7,
+      "would_execute": 5,
+      "brief_rationale": "Sound three-pass dedup architecture with reasonable thresholds and design choices, but no actual code is shown, the original question is missing making completeness hard to fully assess, and test results are claimed but unverifiable."
+    },
+    "keyword_subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.2,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.26
+    },
+    "delta": 0.36,
+    "elapsed_s": 8.0
+  },
+  {
+    "question_id": "agent_vague_008",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.88,
+    "judge_score": 0.58,
+    "judge_subscores": {
+      "correctness": 6,
+      "completeness": 7,
+      "code_quality": 5,
+      "practical_utility": 7,
+      "would_execute": 4,
+      "brief_rationale": "Reasonable dashboard design with sensible metrics, but without the actual question text it's hard to fully evaluate; the response shows only a summary and one code snippet rather than full implementations, making executability and correctness unverifiable."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.88
+    },
+    "delta": -0.3,
+    "elapsed_s": 9.8
+  },
+  {
+    "question_id": "agent_vague_009",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.625,
+    "judge_score": 0.68,
+    "judge_subscores": {
+      "correctness": 8,
+      "completeness": 7,
+      "code_quality": 5,
+      "practical_utility": 9,
+      "would_execute": 5,
+      "brief_rationale": "Technically sound approach replacing an LLM-based reranker with a cross-encoder to solve VRAM constraints, with accurate size estimates and good upgrade path, but no actual code shown to verify implementation quality."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.08333333333333333,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.625
+    },
+    "delta": 0.055,
+    "elapsed_s": 8.0
+  },
+  {
+    "question_id": "agent_vague_010",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.1,
+    "judge_score": 0.0,
+    "judge_subscores": {
+      "correctness": 0,
+      "completeness": 0,
+      "code_quality": 0,
+      "practical_utility": 0,
+      "would_execute": 0,
+      "brief_rationale": "Response timed out with no content provided."
+    },
+    "keyword_subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.1
+    },
+    "delta": -0.1,
+    "elapsed_s": 13.9
+  }
+]

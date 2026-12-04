@@ -30,12 +30,15 @@ This is 2-3x faster than generating one careful answer because:
 from __future__ import annotations
 
 import ast
+import importlib.util
 import logging
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
 
 log = logging.getLogger(__name__)
@@ -72,8 +75,13 @@ class SpeculativeResult:
 
 def _check_syntax(code: str) -> Tuple[bool, List[str]]:
     """Check Python syntax validity."""
-    blocks = re.findall(r"```(?:python)?\s*\n(.*?)\n```", code, re.DOTALL)
-    if not blocks:
+    # Reasoning text is not code; only Python (or untagged) fences are parsed.
+    code = strip_reasoning(code or "")
+    fences = re.findall(r"```([\w+-]*)[ \t]*\r?\n(.*?)```", code, re.DOTALL)
+    if fences:
+        blocks = [body for lang, body in fences
+                  if lang.lower() in ("", "python", "py", "python3")]
+    else:
         blocks = [code]
 
     issues = []
@@ -98,14 +106,30 @@ def _check_imports(code: str) -> List[str]:
         "contextlib", "textwrap", "shutil", "glob",
     }
 
-    for m in re.finditer(r"(?:from|import)\s+([a-zA-Z_][\w.]*)", code):
-        module = m.group(1).split(".")[0]
+    # Only real import statements: anchored at line start, and the module is
+    # what follows "from"/"import" (not the names imported out of it).
+    for m in re.finditer(
+            r"^[ \t]*(?:from[ \t]+([a-zA-Z_][\w.]*)[ \t]+import\b"
+            r"|import[ \t]+([a-zA-Z_][\w.]*))",
+            code, re.MULTILINE):
+        module = (m.group(1) or m.group(2)).split(".")[0]
         if (module not in stdlib and
             module not in ("core", "cli", "ingestion", "research") and
-            not module.startswith("_")):
+            not module.startswith("_") and
+            not _module_resolves(module)):
             issues.append(f"Unresolved import: {module}")
 
     return issues
+
+
+def _module_resolves(root: str) -> bool:
+    """True if a top-level module is stdlib or installed (never imports it)."""
+    if root in getattr(sys, "stdlib_module_names", ()):
+        return True
+    try:
+        return importlib.util.find_spec(root) is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
 
 
 def _check_structure(code: str) -> Tuple[float, List[str]]:

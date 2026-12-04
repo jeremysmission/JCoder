@@ -22,6 +22,19 @@ from scripts.learning_cycle import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_model_calls(monkeypatch):
+    """Keyword retrieval and no judge: these tests are about the cycle's
+    bookkeeping.  Unmocked, each question embedded through the configured
+    server and asked the judge model on the real Ollama port."""
+    import scripts.learning_cycle as lc
+
+    monkeypatch.setattr(
+        lc, "_hybrid_retrieve",
+        lambda question, index_dir, top_k=5: lc._fts5_retrieve(question, index_dir, top_k=top_k))
+    monkeypatch.setattr(lc, "_llm_judge_score", lambda *args, **kwargs: 0.0)
+
+
 @pytest.fixture
 def eval_set(tmp_path):
     """Create a minimal eval set file."""

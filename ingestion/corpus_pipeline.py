@@ -55,11 +55,32 @@ _CODE_EXTENSIONS: Dict[str, str] = {
 }
 
 
+_FENCE_RE = re.compile(r"^```.*?(?:^```|\Z)", re.DOTALL | re.MULTILINE)
+_ENTRY_SEP_RE = re.compile(r"^\s*---\s*$", re.MULTILINE)
+_SECTION_RE = re.compile(r"^##\s+", re.MULTILINE)
+
+
+def _split_outside_fences(pattern: "re.Pattern", text: str) -> List[str]:
+    """Like pattern.split(text), ignoring matches inside ``` code fences.
+
+    Code is data: a '---' line (YAML, markdown rule) or a '## ' line (shell or
+    Python comment) inside a fenced block is not an entry or section break.
+    """
+    masked = _FENCE_RE.sub(lambda m: re.sub(r"[^\n]", "x", m.group()), text)
+    parts = []
+    last = 0
+    for m in pattern.finditer(masked):
+        parts.append(text[last:m.start()])
+        last = m.end()
+    parts.append(text[last:])
+    return parts
+
+
 def _parse_entries(text: str) -> List[Dict]:
     """Parse cleaned markdown (SO / CSN / GitHub). Multiple entries per file
     separated by '---'.  Returns list of dicts with title/tags/explanation/code."""
     entries = []
-    for block in re.split(r"^\s*---\s*$", text, flags=re.MULTILINE):
+    for block in _split_outside_fences(_ENTRY_SEP_RE, text):
         block = block.strip()
         if not block:
             continue
@@ -69,10 +90,15 @@ def _parse_entries(text: str) -> List[Dict]:
         if title_m:
             entry["title"] = title_m.group(1).strip()
 
-        for m in _META_RE.finditer(block):
+        sections = _split_outside_fences(_SECTION_RE, block)
+
+        # Metadata lines belong to the entry header. Reading them from the
+        # whole block let a "- code: ..." or "- language: ..." line inside
+        # the explanation or the code overwrite the entry's own fields.
+        for m in _META_RE.finditer(sections[0]):
             entry[m.group(1)] = m.group(2).strip()
 
-        for sec in re.split(r"^##\s+", block, flags=re.MULTILINE)[1:]:
+        for sec in sections[1:]:
             heading, _, body = sec.partition("\n")
             h = heading.strip().lower()
             if h in ("technical explanation", "documentation"):
@@ -301,8 +327,19 @@ class CorpusPipeline:
 
         processed = self._load_checkpoint(index_name) if resume else set()
         index = self._make_index()
+        if processed and not self._load_for_resume(index, index_name):
+            # The checkpoint lists files whose chunks should be in the saved
+            # index. That index is unusable, so every file is ingested again.
+            index.close()
+            index = self._make_index()
+            processed = set()
+        if not processed and self._dedup and self._dedup.persist_path:
+            # Building from scratch: dedup state restored from disk describes
+            # the index being replaced and would mark every chunk a duplicate.
+            self._dedup.reset()
         pending_chunks: List[Dict] = []
         pending_texts: List[str] = []
+        unsaved_files = 0
 
         for fpath in self._walk_files(source_dir, extensions):
             if max_files and stats.files_processed >= max_files:
@@ -328,7 +365,9 @@ class CorpusPipeline:
 
                 for chunk in file_chunks:
                     if self._dedup and not self._dedup.add(
-                        chunk["content"], doc_id=chunk.get("source", "")
+                        chunk["content"],
+                        doc_id=chunk.get("source", ""),
+                        source_path=fpath,
                     ):
                         continue
                     pending_chunks.append(chunk)
@@ -337,6 +376,7 @@ class CorpusPipeline:
 
                 stats.files_processed += 1
                 processed.add(fpath)
+                unsaved_files += 1
             except Exception as exc:
                 stats.errors.append(f"{fpath}: {exc}")
                 stats.files_skipped += 1
@@ -349,13 +389,75 @@ class CorpusPipeline:
             total = stats.files_processed + stats.files_skipped
             if total % 1000 == 0 and total > 0:
                 self._report(stats, total, t0)
-                if resume:
-                    self._save_checkpoint(index_name, processed)
+            if resume and unsaved_files >= self._PERSIST_EVERY_FILES:
+                # A checkpoint may only list files whose chunks are on disk,
+                # so the index is written first and the checkpoint after it.
+                if pending_texts:
+                    self._flush_batch(index, pending_texts, pending_chunks, stats)
+                    pending_texts.clear()
+                    pending_chunks.clear()
+                self._save_index(index, index_name)
+                self._save_checkpoint(index_name, processed)
+                if self._dedup:
+                    self._dedup.save()
+                unsaved_files = 0
 
         # Final flush
         if pending_texts:
             self._flush_batch(index, pending_texts, pending_chunks, stats)
 
+        self._save_index(index, index_name)
+        # Written after the index and on every run, resume or not: the
+        # checkpoint has to describe the index that is on disk now.
+        self._save_checkpoint(index_name, processed)
+        index.close()
+
+        if self._dedup:
+            self._dedup.save()
+
+        stats.elapsed_s = time.monotonic() - t0
+        print(f"[OK] {stats.summary()}")
+        return stats
+
+    # Files ingested between two saves of index + checkpoint. Every save
+    # rewrites the whole index, so this is deliberately coarse.
+    _PERSIST_EVERY_FILES = 20000
+
+    def _make_index(self) -> IndexEngine:
+        return IndexEngine(
+            dimension=self._dimension,
+            storage=self._storage,
+            sparse_only=(self._embedder is None),
+        )
+
+    def _load_for_resume(self, index: IndexEngine, index_name: str) -> bool:
+        """Load the saved index a checkpoint refers to. False if unusable."""
+        try:
+            index.load(index_name)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[WARN] Checkpoint for {index_name} has no loadable index "
+                  f"({exc}); re-ingesting all files.")
+            return False
+        if self._embedder is None or index.index is None:
+            return True
+        # FAISS rows map to metadata by position; vectors added now must
+        # start at row len(metadata).
+        ntotal = index.index.ntotal
+        gap = len(index.metadata) - ntotal
+        if gap < 0 or getattr(index.index, "d", self._dimension) != self._dimension:
+            print(f"[WARN] {index_name}: saved vectors do not match saved "
+                  f"metadata or dimension {self._dimension}; "
+                  f"re-ingesting all files.")
+            return False
+        if gap > 0:
+            # Chunks saved without a vector (FTS5-only run): zero placeholders
+            # keep the rows aligned; those chunks stay keyword-searchable.
+            print(f"[WARN] {index_name}: {gap} saved chunks have no vector; "
+                  f"padding with zero vectors to keep rows aligned.")
+            index.index.add(np.zeros((gap, self._dimension), dtype=np.float32))
+        return True
+
+    def _save_index(self, index: IndexEngine, index_name: str) -> None:
         try:
             index.save(index_name)
         except (AttributeError, OSError) as exc:
@@ -367,23 +469,6 @@ class CorpusPipeline:
                 json.dump(index.metadata, mf)
             index._db_path = idx_path + ".fts5.db"
             index._build_fts5()
-        if resume:
-            self._save_checkpoint(index_name, processed)
-        index.close()
-
-        if self._dedup:
-            self._dedup.save()
-
-        stats.elapsed_s = time.monotonic() - t0
-        print(f"[OK] {stats.summary()}")
-        return stats
-
-    def _make_index(self) -> IndexEngine:
-        return IndexEngine(
-            dimension=self._dimension,
-            storage=self._storage,
-            sparse_only=(self._embedder is None),
-        )
 
     @staticmethod
     def _walk_files(root: str, extensions: Set[str]) -> List[str]:
@@ -419,8 +504,20 @@ class CorpusPipeline:
         if vectors is not None:
             index.add_vectors(vectors, chunks)
             stats.chunks_embedded += len(texts)
-        else:
+        elif self._embedder is None:
             index.metadata.extend(chunks)
+        else:
+            # Embedding failed. FAISS rows map to metadata by position, so
+            # metadata without vectors would pair every later chunk with the
+            # wrong vector. Zero placeholders keep the rows aligned; the
+            # chunks stay keyword-searchable.
+            stats.errors.append(
+                f"embedding failed for {len(chunks)} chunks "
+                f"(first: {chunks[0].get('source_path', '?')}); "
+                f"stored zero vectors")
+            index.add_vectors(
+                np.zeros((len(chunks), self._dimension), dtype=np.float32),
+                chunks)
 
     def _report(self, stats: IngestStats, total: int, t0: float):
         elapsed = time.monotonic() - t0

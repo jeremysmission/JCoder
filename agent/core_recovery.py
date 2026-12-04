@@ -69,18 +69,34 @@ def call_llm_with_retry(
     logger=None,
     session_id: str = "",
     sleep_fn: Callable[[float], None] = time.sleep,
+    *,
+    max_tokens: Optional[int] = None,
+    failure: Optional[List[BaseException]] = None,
 ) -> Optional[ChatResponse]:
     """Call the LLM with exponential backoff on failure.
 
-    Returns the ChatResponse on success, or None if all retries are
-    exhausted (graceful degradation).
+    Returns the ChatResponse on success, or None if the call could not be
+    completed (graceful degradation).  The exception that ended it is
+    appended to ``failure`` when a list is supplied, so the caller can say
+    *why* -- "unknown model" and "server down" need different fixes.
+
+    Errors that declare ``retryable = False`` (bad API key, unknown model,
+    context overflow, malformed request) are not retried: the identical
+    request would fail identically, and against a slow local model each
+    attempt can cost minutes.
     """
     last_exc: Optional[Exception] = None
+    attempts = 0
+    chat_kwargs = {} if max_tokens is None else {"max_tokens": max_tokens}
     for attempt in range(LLM_MAX_RETRIES + 1):
+        attempts = attempt + 1
         try:
-            return backend.chat(history, tools=tool_schemas)
+            return backend.chat(history, tools=tool_schemas, **chat_kwargs)
         except Exception as exc:
             last_exc = exc
+            if getattr(exc, "retryable", True) is False:
+                log.error("LLM call rejected, not retrying: %s", exc)
+                break
             if attempt < LLM_MAX_RETRIES:
                 delay = LLM_BACKOFF_BASE_S * (2 ** attempt)
                 log.warning(
@@ -95,11 +111,13 @@ def call_llm_with_retry(
                     LLM_MAX_RETRIES + 1, exc,
                 )
 
+    if failure is not None and last_exc is not None:
+        failure.append(last_exc)
     if logger and last_exc:
         logger.log_error(
             session_id, str(last_exc),
             context=f"LLM call, iteration {iteration} "
-                    f"(all {LLM_MAX_RETRIES + 1} attempts failed)",
+                    f"({attempts} attempt(s) failed)",
         )
     return None
 
@@ -118,12 +136,23 @@ def collect_partial_results(steps) -> List[str]:
 def graceful_degradation_summary(
     iteration: int,
     partial_results: List[str],
+    error: Optional[BaseException] = None,
 ) -> str:
-    """Build summary when LLM is completely unreachable."""
-    msg = (
-        f"LLM unreachable after exhausting retries on iteration "
-        f"{iteration}."
-    )
+    """Build the summary for a run that ended because the LLM call failed."""
+    if error is not None and getattr(error, "retryable", True) is False:
+        # The server answered and said no: report its reason, not "unreachable".
+        msg = (
+            f"LLM request rejected on iteration {iteration} "
+            f"(not retried): {_truncate(str(error), 600)}."
+        )
+    else:
+        msg = (
+            f"LLM unreachable after exhausting retries on iteration "
+            f"{iteration}."
+        )
+        if error is not None:
+            msg += (f" Last error: {type(error).__name__}: "
+                    f"{_truncate(str(error), 400)}.")
     if partial_results:
         msg += (
             f" {len(partial_results)} partial result(s) recovered "

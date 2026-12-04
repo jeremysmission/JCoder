@@ -97,7 +97,12 @@ class TestOrchestrator:
         orchestrator.answer("q")
         call_args = mock_runtime.generate.call_args
         chunk_texts = call_args[0][1]
-        assert chunk_texts == ["def hello(): pass", "def world(): pass"]
+        # Each chunk reaches the model numbered and labelled with its source,
+        # so the answer can cite it.
+        assert [t.split("\n", 1)[1] for t in chunk_texts] == [
+            "def hello(): pass", "def world(): pass"]
+        assert chunk_texts[0].startswith("[1] ") and chunk_texts[1].startswith("[2] ")
+        assert "hello.py" in chunk_texts[0]
 
     def test_answer_includes_chunks_in_result(self, orchestrator):
         result = orchestrator.answer("q")

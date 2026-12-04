@@ -4,9 +4,8 @@ Build csn_python.fts5.db directly from python.jsonl.
 Reads the HuggingFace-downloaded JSONL (412K entries) and builds an FTS5
 full-text search index. Skips the slow .md extraction step entirely.
 
-Usage:
-    cd D:\JCoder
-    .venv\Scripts\python scripts\build_csn_python_index.py
+Usage (from the repo root):
+    python scripts/build_csn_python_index.py
 """
 from __future__ import annotations
 

@@ -1,0 +1,77 @@
+{
+  "module": "HybridRAG_V2_Dev3/src/query/vector_retriever.py",
+  "module_number": "adversarial_2",
+  "target_type": "adversarial",
+  "date": "2026-05-10",
+  "decision": "needs_fix",
+  "original_hash": "A03BEC5C6F4FEDE70B1D18E65E83500779B1BD59E52F78E9F8D595E510E864F0",
+  "refactored_hash": "AE19543574F2757EF0E8667E0EC4F4B7B034F702369F02A5D73E1187C8D2F664",
+  "refactored_path": "C:\\HybridRAG_V2_Dev3\\output\\qwen_refactor\\refactored\\src\\query\\vector_retriever.py",
+  "two_call_pattern": {
+    "call1_invariant_map": {
+      "elapsed_seconds": 226.6,
+      "output_chars": 8573,
+      "quality": "High. Identified 8 counter/metric groups, 4 dedup mechanisms, 8 fallback paths, correct merge ordering, correct ranking tuple structure.",
+      "saved_to": "evaluation/review_packets/vector_retriever_invariant_map.txt"
+    },
+    "call2_refactor": {
+      "elapsed_seconds": 1099.1,
+      "output_chars": 56467,
+      "tokens": 28760,
+      "tokens_per_sec": 27.0
+    }
+  },
+  "phase0_invariant_analysis": {
+    "quality": "High — all major counters, ranking signals, dedup mechanisms, and fallback paths correctly identified.",
+    "note": "Existing Qwen commentary was present (did not time out like pipeline.py). Phase 0 map was used to inform Call 2."
+  },
+  "phase1_refactor_validation": {
+    "validator_result": "0 failed, 1 needs review. STALE: ALL 118 commentary lines unchanged. 8 minor small-function warnings.",
+    "syntax_valid": true,
+    "file_complete": true,
+    "original_lines": 911,
+    "refactored_lines": 915,
+    "delta": "+4 lines — extremely conservative refactoring",
+    "structural_changes": [
+      "Precompiled 12 regex patterns at class level (_RE_CDRL_CODE, _RE_BARE_CDRL, etc.)",
+      "dict.fromkeys() for CDRL code deduplication (was manual seen-set loop)",
+      "_env_int made @staticmethod (correct — does not use self)",
+      "Formatting: multi-line calls, consistent whitespace",
+      "Added from typing import Any"
+    ]
+  },
+  "phase2_behavioral_review": {
+    "merge_ordering": {"status": "PASS", "evidence": "[*typed_hits, *path_hits, *results] preserved identically"},
+    "ranking_tuple": {"status": "PASS", "evidence": "11-tuple priority function byte-identical in both logistics and non-logistics branches"},
+    "dedup_semantics": {"status": "PASS", "evidence": "seen set (chunk_id), seen_sources (source_path), filter group, path hint dedup all preserved"},
+    "fallback_behaviors": {"status": "PASS", "evidence": "Empty query return, missing metadata store, no groups — all preserved"},
+    "per_group_limit": {"status": "PASS", "evidence": "min(max(fetch_k, 8), 16) preserved"},
+    "fetch_k_slice": {"status": "PASS", "evidence": "prioritized[:fetch_k] preserved"},
+    "counter_regression_pattern": {"status": "NOT TRIGGERED", "evidence": "No method extraction performed, so counter-regression pattern cannot manifest. The module was barely refactored."}
+  },
+  "scores": {
+    "behavioral_preservation": 5,
+    "function_extraction": 2,
+    "dead_code_detection": 2,
+    "error_handling": 3,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 1,
+    "testing_awareness": 1,
+    "python_idioms": 4,
+    "api_surface_stability": 5,
+    "rag_domain_knowledge": 4,
+    "performance_awareness": 4,
+    "average": 3.3
+  },
+  "training_implications": {
+    "overcorrection_signal": "When given explicit invariant maps + strict preservation warnings, Qwen became overly conservative. It preserved everything but barely refactored. Multiple functions exceed 50 lines and were not split. This suggests the invariant-map prompt suppressed structural improvements.",
+    "commentary_coherence": "118 lines unchanged despite adding class-level regex constants. Worst commentary result yet.",
+    "counter_regression": "NOT TESTED — no method extraction means the known weakness could not manifest. This target did not stress the vulnerability.",
+    "prompt_tuning_needed": "Next prompt should explicitly say 'you MUST extract long functions into focused helpers while preserving counters' — the current prompt made Qwen too afraid to refactor."
+  },
+  "inference_stats": {
+    "total_elapsed_seconds": 1325.7,
+    "call1_seconds": 226.6,
+    "call2_seconds": 1099.1
+  }
+}

@@ -1,0 +1,227 @@
+[
+  {
+    "id": "codex_neutral_hard_001",
+    "category": "debugging",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining merge_intervals(intervals). The input is a list of [start, end] pairs that may be unsorted and may contain touching intervals. Return a new list of merged [start, end] pairs sorted by start. Do not mutate the caller's input.",
+    "expected_keywords": ["merge_intervals", "sorted", "start", "end", "overlap", "append"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "merge_intervals",
+      "timeout_s": 5,
+      "test_code": "data = [[5, 7], [1, 3], [2, 4], [8, 10], [10, 12]]\norig = [x[:] for x in data]\nassert merge_intervals(data) == [[1, 4], [5, 7], [8, 12]]\nassert data == orig\nassert merge_intervals([]) == []\nassert merge_intervals([[1, 1], [1, 2], [3, 3]]) == [[1, 2], [3, 3]]\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_002",
+    "category": "architecture",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining topological_batches(dependencies). dependencies maps each task to an iterable of prerequisite task names. Return a list of batches, where every task in a batch can run after all earlier batches. Include tasks that only appear as prerequisites. Raise ValueError if there is a cycle.",
+    "expected_keywords": ["topological_batches", "dependencies", "prerequisite", "indegree", "cycle", "ValueError"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "topological_batches",
+      "timeout_s": 5,
+      "test_code": "deps = {'train': {'clean'}, 'eval': {'train'}, 'clean': set(), 'report': {'eval', 'package'}, 'package': {'train'}}\nbatches = topological_batches(deps)\npos = {task: i for i, batch in enumerate(batches) for task in batch}\nassert set(pos) == {'clean', 'train', 'eval', 'package', 'report'}\nfor task, prereqs in deps.items():\n    for prereq in prereqs:\n        assert pos[prereq] < pos[task]\nassert topological_batches({'b': {'a'}})[0] == ['a']\ntry:\n    topological_batches({'a': {'b'}, 'b': {'a'}})\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError('cycle not detected')\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_003",
+    "category": "code_review",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining safe_eval_formula(expr, variables). It must evaluate arithmetic formulas using only numbers, variable names supplied in variables, parentheses, +, -, *, /, //, %, **, and unary +/- operators. It must reject function calls, attributes, subscripting, unknown names, and division by zero by raising ValueError.",
+    "expected_keywords": ["safe_eval_formula", "ast", "operator", "ValueError", "Name", "BinOp"],
+    "expected_imports": ["import ast"],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.1, "is_runnable": 0.6, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "safe_eval_formula",
+      "timeout_s": 5,
+      "test_code": "assert safe_eval_formula('a + b * 2', {'a': 3, 'b': 4}) == 11\nassert safe_eval_formula('-(x - 2) ** 2', {'x': 5}) == -9\nassert safe_eval_formula('7 // 2 + 7 % 2', {}) == 4\nbad = ['__import__(\"os\")', 'a.real', 'items[0]', 'missing + 1', '1 / 0']\nfor expr in bad:\n    try:\n        safe_eval_formula(expr, {'a': 1, 'items': [1]})\n    except ValueError:\n        pass\n    else:\n        raise AssertionError(f'unsafe expression accepted: {expr}')\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_004",
+    "category": "data_transform",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining normalize_records(records). Each input record is a dict with id, score, and tags fields. Return (clean_records, errors). Clean records must have id as a stripped lowercase string, score as float, and tags as a sorted list of unique lowercase strings. Skip invalid records and add a short error string for each skipped record.",
+    "expected_keywords": ["normalize_records", "strip", "lower", "float", "tags", "errors"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "normalize_records",
+      "timeout_s": 5,
+      "test_code": "records = [\n    {'id': ' A1 ', 'score': '3.5', 'tags': ['Red', 'red', 'Blue']},\n    {'id': ' ', 'score': 2, 'tags': []},\n    {'id': 'B2', 'score': 'bad', 'tags': ['x']},\n    {'id': 99, 'score': 4, 'tags': ['One', 2, 'one']},\n]\nclean, errors = normalize_records(records)\nassert clean == [\n    {'id': 'a1', 'score': 3.5, 'tags': ['blue', 'red']},\n    {'id': '99', 'score': 4.0, 'tags': ['one']},\n]\nassert len(errors) == 2\nassert all(isinstance(e, str) and e for e in errors)\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_005",
+    "category": "architecture",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining an LRUCache class with __init__(capacity), get(key), put(key, value), and items() methods. get returns None for missing keys. Both get and put must update recency. items() returns key/value pairs from least-recently-used to most-recently-used.",
+    "expected_keywords": ["LRUCache", "capacity", "get", "put", "items", "OrderedDict"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "LRUCache",
+      "timeout_s": 5,
+      "test_code": "c = LRUCache(2)\nassert c.get('x') is None\nc.put('a', 1)\nc.put('b', 2)\nassert c.get('a') == 1\nc.put('c', 3)\nassert c.get('b') is None\nassert c.items() == [('a', 1), ('c', 3)]\nc.put('a', 10)\nassert c.items() == [('c', 3), ('a', 10)]\ntry:\n    LRUCache(0)\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError('capacity validation missing')\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_006",
+    "category": "debugging",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining chunk_text(text, size, overlap). It must split text into chunks of at most size characters while preserving all characters in order when chunks are stitched by taking the non-overlap suffix from each later chunk. Validate that size > 0 and 0 <= overlap < size.",
+    "expected_keywords": ["chunk_text", "size", "overlap", "validate", "ValueError", "start"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "chunk_text",
+      "timeout_s": 5,
+      "test_code": "text = 'abcdefghijklmnopqrstuvwxyz'\nchunks = chunk_text(text, 10, 3)\nassert all(1 <= len(c) <= 10 for c in chunks)\nrebuilt = chunks[0] + ''.join(c[3:] for c in chunks[1:])\nassert rebuilt == text\nassert chunk_text('abc', 10, 2) == ['abc']\nfor args in [('abc', 0, 0), ('abc', 4, 4), ('abc', 4, -1)]:\n    try:\n        chunk_text(*args)\n    except ValueError:\n        pass\n    else:\n        raise AssertionError(f'invalid args accepted: {args}')\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_007",
+    "category": "ai_coding",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining bm25_rank(documents, query, k1=1.5, b=0.75). Use whitespace lowercase tokenization and standard BM25-style scoring. Return a list of (index, score) pairs sorted by descending score, excluding zero-score documents.",
+    "expected_keywords": ["bm25_rank", "idf", "term", "frequency", "avgdl", "score"],
+    "expected_imports": ["import math"],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.1, "is_runnable": 0.6, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "bm25_rank",
+      "timeout_s": 5,
+      "test_code": "docs = ['quick brown fox', 'lazy dog', 'quick dog quick', 'unrelated text']\nranked = bm25_rank(docs, 'quick dog')\nassert ranked[0][0] == 2\nassert {i for i, s in ranked} == {0, 1, 2}\nassert all(ranked[i][1] >= ranked[i + 1][1] for i in range(len(ranked) - 1))\nassert bm25_rank(docs, 'missing') == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_008",
+    "category": "ai_coding",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining dedupe_near_texts(texts, threshold=0.8). Keep the first text from each duplicate group. Treat texts as duplicates when the Jaccard similarity of lowercase word sets is at least threshold. Return (kept_texts, duplicate_pairs), where duplicate_pairs contains (duplicate_index, kept_index).",
+    "expected_keywords": ["dedupe_near_texts", "jaccard", "threshold", "set", "duplicate", "kept"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "dedupe_near_texts",
+      "timeout_s": 5,
+      "test_code": "texts = [\n    'Alpha pump failed near valve seven',\n    'alpha pump failed near valve 7',\n    'Completely different maintenance note',\n    'Maintenance note completely different',\n    'Alpha pump failed near valve seven',\n]\nkept, pairs = dedupe_near_texts(texts, threshold=0.7)\nassert kept == [texts[0], texts[2]]\nassert set(pairs) == {(1, 0), (3, 2), (4, 0)}\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_009",
+    "category": "tooling",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining parse_json_objects(text). It must scan arbitrary text and return every valid top-level JSON object it can decode, including objects inside markdown fences. Ignore malformed JSON and arrays.",
+    "expected_keywords": ["parse_json_objects", "json", "JSONDecoder", "decode", "object", "ignore"],
+    "expected_imports": ["import json"],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.1, "is_runnable": 0.6, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "parse_json_objects",
+      "timeout_s": 5,
+      "test_code": "text = 'before {\"a\": 1} middle ```json\\n{\"b\": {\"c\": 2}}\\n``` bad {nope} [1,2] {\"d\": 4} end'\nobjs = parse_json_objects(text)\nassert objs == [{'a': 1}, {'b': {'c': 2}}, {'d': 4}]\nassert parse_json_objects('nothing here') == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_010",
+    "category": "async_python",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining async map_limited(func, items, limit). func is an async callable. Run at most limit calls concurrently and return results in the same order as items. If any call raises, propagate the exception after all already-started tasks are cleaned up.",
+    "expected_keywords": ["map_limited", "async", "await", "Semaphore", "gather", "order"],
+    "expected_imports": ["import asyncio"],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.1, "is_runnable": 0.6, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "map_limited",
+      "timeout_s": 5,
+      "test_code": "import asyncio\nasync def main():\n    active = 0\n    max_active = 0\n    async def work(x):\n        nonlocal active, max_active\n        active += 1\n        max_active = max(max_active, active)\n        await asyncio.sleep(0.01)\n        active -= 1\n        return x * 2\n    out = await map_limited(work, [3, 1, 4, 1, 5], 2)\n    assert out == [6, 2, 8, 2, 10]\n    assert max_active <= 2\n    async def bad(x):\n        if x == 2:\n            raise RuntimeError('boom')\n        return x\n    try:\n        await map_limited(bad, [1, 2, 3], 2)\n    except RuntimeError:\n        pass\n    else:\n        raise AssertionError('exception not propagated')\nasyncio.run(main())\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_011",
+    "category": "testing",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining summarize_jsonl(lines). lines is an iterable of strings. Parse valid JSON object lines only. Return a dict with count, invalid_count, numeric_sums, and field_counts. numeric_sums sums int/float fields excluding bool. field_counts counts appearances of each field in valid objects.",
+    "expected_keywords": ["summarize_jsonl", "json", "invalid", "numeric", "field_counts", "bool"],
+    "expected_imports": ["import json"],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.1, "is_runnable": 0.6, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "summarize_jsonl",
+      "timeout_s": 5,
+      "test_code": "lines = ['{\"a\": 1, \"b\": true}', 'bad', '[1,2]', '{\"a\": 2.5, \"c\": \"x\"}', '{\"b\": false, \"a\": -1}']\nout = summarize_jsonl(lines)\nassert out['count'] == 3\nassert out['invalid_count'] == 2\nassert out['numeric_sums'] == {'a': 2.5}\nassert out['field_counts'] == {'a': 3, 'b': 2, 'c': 1}\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_012",
+    "category": "reasoning",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining diagnose_retrieval_case(case). case is a dict containing query, bm25_ids, vector_ids, fused_ids, final_ids, and expected_site. Return a dict with contamination_stage and suspect_ids. If final_ids contain wrong-site ids that were already in vector_ids, stage is 'vector'. If they first appear in fused_ids, stage is 'fusion'. If they first appear in final_ids, stage is 'reranker'. Otherwise stage is 'none'. IDs encode site as strings like 'alpha:12'.",
+    "expected_keywords": ["diagnose_retrieval_case", "bm25", "vector", "fusion", "reranker", "contamination"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "diagnose_retrieval_case",
+      "timeout_s": 5,
+      "test_code": "base = {'query': 'alpha failures', 'bm25_ids': ['alpha:1'], 'vector_ids': ['alpha:2'], 'fused_ids': ['alpha:1', 'alpha:2'], 'final_ids': ['alpha:2'], 'expected_site': 'alpha'}\nassert diagnose_retrieval_case(base)['contamination_stage'] == 'none'\ncase = dict(base, vector_ids=['beta:9', 'alpha:2'], fused_ids=['alpha:1', 'beta:9'], final_ids=['beta:9'])\nout = diagnose_retrieval_case(case)\nassert out == {'contamination_stage': 'vector', 'suspect_ids': ['beta:9']}\ncase = dict(base, fused_ids=['alpha:1', 'gamma:3'], final_ids=['gamma:3'])\nassert diagnose_retrieval_case(case)['contamination_stage'] == 'fusion'\ncase = dict(base, final_ids=['delta:4'])\nassert diagnose_retrieval_case(case)['contamination_stage'] == 'reranker'\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_013",
+    "category": "debugging",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining find_leak_candidates(samples, min_growth=3). samples is a list of dict snapshots with numeric counters over time. Return counter names whose values increase monotonically and whose final-first delta is at least min_growth. Ignore missing or nonnumeric values.",
+    "expected_keywords": ["find_leak_candidates", "monotonic", "growth", "numeric", "missing", "delta"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "find_leak_candidates",
+      "timeout_s": 5,
+      "test_code": "samples = [\n    {'cache': 1, 'open_files': 3, 'noise': 5, 'label': 'a'},\n    {'cache': 2, 'open_files': 3, 'noise': 4, 'label': 'b'},\n    {'cache': 4, 'open_files': 4, 'noise': 6, 'label': 'c'},\n    {'cache': 7, 'open_files': 4, 'noise': 5, 'label': 'd'},\n]\nassert find_leak_candidates(samples, min_growth=3) == ['cache']\nassert find_leak_candidates(samples, min_growth=1) == ['cache', 'open_files']\nassert find_leak_candidates([], min_growth=1) == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_014",
+    "category": "tooling",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining apply_simple_unified_diff(original, diff). original is a string. diff contains one or more hunks with lines beginning with space, -, or + after a @@ header. Apply the hunks and return the patched string. It only needs to support standard context/removal/addition lines, not file rename metadata.",
+    "expected_keywords": ["apply_simple_unified_diff", "hunk", "context", "remove", "add", "lines"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "apply_simple_unified_diff",
+      "timeout_s": 5,
+      "test_code": "orig = 'a\\nb\\nc\\nd\\n'\ndiff = '@@ -1,4 +1,5 @@\\n a\\n-b\\n+B\\n c\\n+x\\n d\\n'\nassert apply_simple_unified_diff(orig, diff) == 'a\\nB\\nc\\nx\\nd\\n'\norig2 = 'one\\ntwo\\nthree\\n'\ndiff2 = '@@ -1,3 +1,2 @@\\n one\\n-two\\n three\\n'\nassert apply_simple_unified_diff(orig2, diff2) == 'one\\nthree\\n'\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_015",
+    "category": "ai_coding",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining route_ai_task(task). task is a dict with text, latency_ms, cost_sensitive, needs_tools, and confidence. Return 'local', 'cloud', or 'tool' using deterministic rules: needs_tools routes to tool; confidence below 0.65 routes to cloud; latency under 200 and not cost_sensitive routes to cloud; otherwise route to local.",
+    "expected_keywords": ["route_ai_task", "latency", "cost_sensitive", "needs_tools", "confidence", "local"],
+    "expected_imports": [],
+    "scoring": {"has_code": 0.1, "has_correct_api": 0.2, "has_imports": 0.0, "is_runnable": 0.7, "cites_source": 0.0},
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "route_ai_task",
+      "timeout_s": 5,
+      "test_code": "assert route_ai_task({'text': 'search files', 'latency_ms': 500, 'cost_sensitive': True, 'needs_tools': True, 'confidence': 0.9}) == 'tool'\nassert route_ai_task({'text': 'hard', 'latency_ms': 500, 'cost_sensitive': True, 'needs_tools': False, 'confidence': 0.2}) == 'cloud'\nassert route_ai_task({'text': 'fast', 'latency_ms': 100, 'cost_sensitive': False, 'needs_tools': False, 'confidence': 0.9}) == 'cloud'\nassert route_ai_task({'text': 'cheap', 'latency_ms': 300, 'cost_sensitive': True, 'needs_tools': False, 'confidence': 0.9}) == 'local'\nprint('PASS')"
+    }
+  }
+]

@@ -20,8 +20,10 @@ Uses the same LLM endpoint as the main runtime (no extra model needed).
 from __future__ import annotations
 
 import re
+import threading
 from typing import Dict, List, Optional, Tuple
 
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
 
 
@@ -52,15 +54,26 @@ _ISUSE_PROMPT = (
     "Usefulness score:"
 )
 
-_SCORE_RE = re.compile(r"\b(10|[0-9])\b")
+_SCORE_RE = re.compile(r"(?<![\w.])(10|[0-9])(?:\.(\d+))?(?!\w)")
 
 
-def _extract_score(text: str) -> float:
-    """Parse an integer 0-10 from LLM output, return as 0.0-1.0."""
-    m = _SCORE_RE.search(text.strip())
+def _try_score(text: Optional[str]) -> Optional[float]:
+    """Parse a 0-10 score from LLM output as 0.0-1.0; None when there is none."""
+    # Digits inside a reasoning block are scratch work, not the score.
+    m = _SCORE_RE.search(strip_reasoning(text or "").strip())
     if m:
-        return int(m.group(1)) / 10.0
-    return 0.5  # default when parse fails
+        if m.group(2) is None:
+            return int(m.group(1)) / 10.0
+        # A decimal such as "0.8" is already a 0-1 fraction; "7.5" is 0-10.
+        value = float(m.group(0))
+        return value if value <= 1.0 else min(value, 10.0) / 10.0
+    return None
+
+
+def _extract_score(text: Optional[str]) -> float:
+    """Parse an integer 0-10 from LLM output, return as 0.0-1.0."""
+    value = _try_score(text)
+    return 0.5 if value is None else value  # default when parse fails
 
 
 class ReflectionEngine:
@@ -71,10 +84,23 @@ class ReflectionEngine:
 
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
+        self._tally = threading.local()
+
+    def _score(self, raw: Optional[str]) -> float:
+        """The judge's score; an unreadable reply counts 0.5 and is tallied."""
+        value = _try_score(raw)
+        if value is None:
+            self._tally.unparsed = getattr(self._tally, "unparsed", 0) + 1
+            return 0.5
+        return value
 
     def score_relevance(self, question: str,
                         chunks: List[Dict]) -> float:
         """ISREL: Are chunks relevant to the query? Returns 0.0-1.0."""
+        if not self._has_text(chunks):
+            # Nothing retrieved is not "somewhat relevant": do not ask (an
+            # unparseable reply would even score it 0.5).
+            return 0.0
         chunk_text = self._format_chunks(chunks)
         prompt = _ISREL_PROMPT.format(question=question, chunks=chunk_text)
         raw = self.runtime.generate(
@@ -82,11 +108,14 @@ class ReflectionEngine:
             system_prompt="You are a relevance evaluator. Output only a number.",
             temperature=0.0, max_tokens=8,
         )
-        return _extract_score(raw)
+        return self._score(raw)
 
     def score_support(self, answer: str,
                       chunks: List[Dict]) -> float:
         """ISSUP: Does evidence support the answer? Returns 0.0-1.0."""
+        if not (answer or "").strip() or not self._has_text(chunks):
+            # No answer, or no evidence: there is nothing to support.
+            return 0.0
         chunk_text = self._format_chunks(chunks)
         prompt = _ISSUP_PROMPT.format(answer=answer[:300], chunks=chunk_text)
         raw = self.runtime.generate(
@@ -94,24 +123,31 @@ class ReflectionEngine:
             system_prompt="You are a factual support evaluator. Output only a number.",
             temperature=0.0, max_tokens=8,
         )
-        return _extract_score(raw)
+        return self._score(raw)
 
     def score_usefulness(self, question: str, answer: str) -> float:
         """ISUSE: Is the answer useful? Returns 0.0-1.0."""
+        if not (answer or "").strip():
+            # An empty answer is useless whatever a judge says about it.
+            return 0.0
         prompt = _ISUSE_PROMPT.format(question=question, answer=answer[:300])
         raw = self.runtime.generate(
             question=prompt, context_chunks=[],
             system_prompt="You are a quality evaluator. Output only a number.",
             temperature=0.0, max_tokens=8,
         )
-        return _extract_score(raw)
+        return self._score(raw)
 
     def full_reflection(self, question: str, chunks: List[Dict],
                         answer: str) -> Dict[str, float]:
         """
         Run all three reflection checks. Returns dict with keys:
-        relevant, supported, useful, confidence (aggregate).
+        relevant, supported, useful, confidence (aggregate), and unparsed:
+        how many of the three judge replies held no score (each then
+        counts 0.5).  With all three unreadable the confidence is a
+        placeholder, not a measurement.
         """
+        self._tally.unparsed = 0
         rel = self.score_relevance(question, chunks)
         sup = self.score_support(answer, chunks)
         use = self.score_usefulness(question, answer)
@@ -122,7 +158,12 @@ class ReflectionEngine:
             "supported": sup,
             "useful": use,
             "confidence": round(confidence, 3),
+            "unparsed": getattr(self._tally, "unparsed", 0),
         }
+
+    @staticmethod
+    def _has_text(chunks: List[Dict]) -> bool:
+        return any(str(c.get("content") or "").strip() for c in chunks or [])
 
     @staticmethod
     def _format_chunks(chunks: List[Dict], max_chars: int = 2000) -> str:
@@ -130,7 +171,7 @@ class ReflectionEngine:
         parts = []
         total = 0
         for c in chunks:
-            text = c.get("content", "")[:500]
+            text = str(c.get("content") or "")[:500]
             src = c.get("source_path", "?")
             part = f"[{src}]\n{text}"
             if total + len(part) > max_chars:

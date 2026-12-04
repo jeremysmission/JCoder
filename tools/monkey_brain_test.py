@@ -6,12 +6,17 @@ Tests whether JCoder's distilled knowledge ACTUALLY helps a small model.
 Design:
   - 15 pure recall questions (no reasoning, just "did you retrieve this fact?")
   - All answers come ONLY from our Phase 1-10 curriculum files
-  - phi4-mini (3.8B) is the "monkey brain" -- too small to know this stuff natively
+  - The model under test is the "monkey brain": the test was designed for a
+    small model (phi4-mini, 3.8B) that cannot know this stuff natively
 
-Test A: Ask phi4-mini COLD (no context). Baseline.
-Test B: Ask phi4-mini WITH retrieved knowledge context. Treatment.
+Test A: Ask the model COLD (no context). Baseline.
+Test B: Ask the model WITH retrieved knowledge context. Treatment.
 
 If B > A, the distillation taught it something real.
+
+The model is the one the active model server serves (--provider / --model);
+phi4-mini on Ollama only when named: --provider ollama --model phi4-mini,
+--endpoint, or provider "legacy".
 """
 
 import json
@@ -26,7 +31,15 @@ import httpx
 sys.stdout = open(sys.stdout.fileno(), mode="w", encoding="utf-8", buffering=1)
 
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "data" / "agent_knowledge"
-OLLAMA_URL = "http://localhost:11434/api/generate"
+# The model server is the active provider (scripts/provider_cli.py);
+# --provider / --model / --endpoint choose another.  These are the native
+# Ollama values, used with --endpoint and with provider "legacy".
+LEGACY_MODEL = "phi4-mini"
+LEGACY_ENDPOINT = "http://localhost:11434"
+OLLAMA_URL = LEGACY_ENDPOINT + "/api/generate"
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = native Ollama API.
+_CHAT = None
 
 # Questions + ground truth answers + which knowledge file has the answer
 QUESTIONS = [
@@ -138,8 +151,11 @@ QUESTIONS = [
 ]
 
 
-def ask_ollama(prompt: str, model: str = "phi4-mini", context: str = "") -> str:
-    """Ask Ollama's local model."""
+def ask_ollama(prompt: str, model: str = "", context: str = "", chat=None) -> str:
+    """Ask the local model: the provider backend of ``chat`` (default: the
+    target main() chose).  Imported with no target at all (main() always sets one):
+    the native Ollama API."""
+    chat = chat if chat is not None else _CHAT
     if context:
         full_prompt = (
             f"Use ONLY the following reference material to answer the question. "
@@ -154,11 +170,17 @@ def ask_ollama(prompt: str, model: str = "phi4-mini", context: str = "") -> str:
         )
 
     try:
+        if chat is not None and not chat.native:
+            # 256 tokens is the native budget; a model that reasons first
+            # would spend it before answering.
+            return chat.complete(full_prompt, temperature=0.1, max_tokens=4096).strip()
         resp = httpx.post(
-            OLLAMA_URL,
-            json={"model": model, "prompt": full_prompt, "stream": False,
+            (chat.endpoint + "/api/generate") if chat is not None else OLLAMA_URL,
+            json={"model": model or (chat.model if chat is not None else LEGACY_MODEL),
+                  "prompt": full_prompt, "stream": False,
                   "options": {"temperature": 0.1, "num_predict": 256}},
             timeout=httpx.Timeout(120.0),
+            headers=chat.headers() if chat is not None else None,
         )
         resp.raise_for_status()
         return resp.json().get("response", "").strip()
@@ -196,10 +218,28 @@ def grade_answer(response: str, expected: str) -> bool:
     return False
 
 
-def main():
+def main(argv=None):
+    global _CHAT
+    import argparse
+    root = Path(__file__).resolve().parent.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from scripts.provider_cli import add_provider_arguments, resolve_chat_target
+
+    parser = argparse.ArgumentParser(description="Monkey brain knowledge retention test")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT)
+    args = parser.parse_args(argv)
+    # Resolved here, never at import: this probes local ports.
+    _CHAT = resolve_chat_target(
+        legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+        provider=args.provider, model=args.model, endpoint=args.endpoint,
+        api_key_env=args.api_key_env, timeout_s=120,
+    )
+    model = _CHAT.model
+
     print("=" * 70)
     print("  MONKEY BRAIN KNOWLEDGE RETENTION TEST")
-    print("  Model: phi4-mini (3.8B) -- the 'monkey brain'")
+    print(f"  Model: {model} -- the 'monkey brain'")
     print("  15 questions from JCoder's distilled curriculum")
     print("  Test A: COLD (no context)  |  Test B: WITH retrieved knowledge")
     print("=" * 70)
@@ -215,7 +255,7 @@ def main():
         print(f"{'─'*70}")
 
         # Test A: Cold (no context)
-        print(f"\n  [COLD] Asking phi4-mini without context...")
+        print(f"\n  [COLD] Asking {model} without context...")
         t0 = time.monotonic()
         cold_answer = ask_ollama(q["q"])
         cold_time = time.monotonic() - t0
@@ -231,7 +271,7 @@ def main():
         context = load_knowledge(q["source"])
 
         # Test B: With retrieved knowledge
-        print(f"\n  [WARM] Asking phi4-mini WITH knowledge context...")
+        print(f"\n  [WARM] Asking {model} WITH knowledge context...")
         t0 = time.monotonic()
         warm_answer = ask_ollama(q["q"], context=context[:4000])
         warm_time = time.monotonic() - t0
@@ -282,7 +322,7 @@ def main():
     out_path.write_text(
         f"# Monkey Brain Knowledge Retention Test\n\n"
         f"Date: {datetime.now(timezone.utc).isoformat()}\n"
-        f"Model: phi4-mini (3.8B)\n"
+        f"Model: {model}\n"
         f"Cold: {cold_correct}/{total} ({cold_pct:.0f}%)\n"
         f"Warm: {warm_correct}/{total} ({warm_pct:.0f}%)\n"
         f"Delta: +{delta}\n\n---\n\n"

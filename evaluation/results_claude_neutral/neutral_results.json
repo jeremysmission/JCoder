@@ -1,0 +1,122 @@
+[
+  {
+    "question_id": "codex_neutral_hard_001",
+    "category": "debugging",
+    "passed": true,
+    "reason": "",
+    "gen_time": 7.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_002",
+    "category": "architecture",
+    "passed": true,
+    "reason": "",
+    "gen_time": 9.7,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_003",
+    "category": "code_review",
+    "passed": true,
+    "reason": "",
+    "gen_time": 11.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_004",
+    "category": "data_transform",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpwatmcm8o.py\", line 28, in <module>\n    assert clean == [\n           ^^^^^^^^^^\nAssertionError\n",
+    "gen_time": 8.5,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_005",
+    "category": "architecture",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpnmf27hbb.py\", line 39, in <module>\n    raise AssertionError('capacity validation missing')\nAssertionError: capacity vali",
+    "gen_time": 7.6,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_006",
+    "category": "debugging",
+    "passed": true,
+    "reason": "",
+    "gen_time": 7.2,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_007",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 10.3,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_008",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 10.6,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_009",
+    "category": "tooling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 9.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_010",
+    "category": "async_python",
+    "passed": true,
+    "reason": "",
+    "gen_time": 12.2,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_011",
+    "category": "testing",
+    "passed": true,
+    "reason": "",
+    "gen_time": 8.2,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_012",
+    "category": "reasoning",
+    "passed": true,
+    "reason": "",
+    "gen_time": 9.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_013",
+    "category": "debugging",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp_q79ctlt.py\", line 28, in <module>\n    assert find_leak_candidates(samples, min_growth=1) == ['cache', 'open_files']\n   ",
+    "gen_time": 7.9,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_014",
+    "category": "tooling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 12.8,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_015",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 8.1,
+    "exit_code": 0
+  }
+]

@@ -57,10 +57,12 @@ except ImportError: BestOfNGenerator = None  # type: ignore[assignment,misc]
 try: from core.reflection import ReflectionEngine
 except ImportError: ReflectionEngine = None  # type: ignore[assignment,misc]
 
-from agent.bridge_strategies import BridgeStrategyMixin
+from agent.bridge_learning import BridgeLearningMixin, tool_sequence
+from agent.bridge_playbook import BridgePlaybookMixin
+from agent.bridge_strategies import AGENT_RETRIEVAL_CONFIDENCE, BridgeStrategyMixin
 
 
-class AgentBridge(BridgeStrategyMixin):
+class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin):
     """Connects the agent to JCoder's self-learning pipeline."""
 
     def __init__(self, agent: Agent, telemetry: Optional[Any] = None,
@@ -73,8 +75,23 @@ class AgentBridge(BridgeStrategyMixin):
                  continual_learner: Optional[Any] = None,
                  pipeline: Optional[Any] = None,
                  smart_orchestrator: Optional[Any] = None,
-                 cascade: Optional[Any] = None):
+                 cascade: Optional[Any] = None,
+                 cycle_marker: Optional[Any] = None,
+                 learned_context: bool = False,
+                 playbook: Optional[Any] = None,
+                 distiller: Optional[Any] = None,
+                 playbook_in_prompt: bool = True):
         self.agent = agent
+        # core.learning_digest.CycleMarker: when the last study cycle ran.
+        self.cycle_marker = cycle_marker
+        # Whether prime_agent() shows the agent what earlier runs learned.
+        self.learned_context_enabled = bool(learned_context)
+        # core.playbook.PlaybookStore and core.lesson_distiller.LessonDistiller:
+        # checked lessons go in front of the agent, each run proposes new ones.
+        self.playbook = playbook
+        self.distiller = distiller
+        self.playbook_in_prompt = bool(playbook_in_prompt)
+        self._playbook_shown: List[int] = []
         self.telemetry = telemetry
         self.experience = experience_store
         self.active = active_learner
@@ -113,16 +130,33 @@ class AgentBridge(BridgeStrategyMixin):
                 confidence = 1.0 if result.success else 0.0
                 if result.success and result.iterations > 5:
                     confidence = max(0.3, 1.0 - (result.iterations / 50.0))
-                prefix = "[FAIL] " if not result.success else ""
-                self.experience.store(
-                    exp_id=tid, query=task,
-                    answer=f"{prefix}{result.summary}",
-                    source_files=self._extract_source_files(result),
-                    confidence=confidence)
+                if result.success:
+                    stored = self.experience.store(
+                        exp_id=tid, query=task, answer=result.summary,
+                        source_files=self._extract_source_files(result),
+                        confidence=confidence)
+                else:
+                    # negative=True: kept as a failure (never served as an
+                    # example to imitate) and exempt from the quality gate,
+                    # which used to reject every failed task unseen.
+                    stored = self.experience.store(
+                        exp_id=tid, query=task,
+                        answer=f"[FAIL] {result.summary}",
+                        source_files=self._extract_source_files(result),
+                        confidence=confidence, negative=True)
+                if stored is False:
+                    # The store has its own quality gate (minimum confidence,
+                    # length, code-like content); say so instead of assuming
+                    # the experience was kept.
+                    log.debug("Experience not stored (rejected by the store's "
+                              "quality gate): confidence=%.2f", confidence)
             except Exception as exc: log.warning("Experience: %s", exc)
         # Meta-cognitive outcome
         if self.meta and hasattr(self.meta, "report_outcome"):
             try:
+                # "agent" is a bookkeeping arm of its own: the tool loop is
+                # not one of the pipeline strategies the controller samples,
+                # so its outcome must not be credited to any of those.
                 self.meta.report_outcome(task, "agent",
                     1.0 if result.success else 0.0,
                     latency_ms=result.total_elapsed_s * 1000)
@@ -142,12 +176,17 @@ class AgentBridge(BridgeStrategyMixin):
             except Exception as exc: log.warning("Agent memory: %s", exc)
         if self.procedural_memory and ProceduralExperience is not None:
             try:
-                summary_hash = hashlib.sha256(
-                    (task + result.summary).encode()).hexdigest()
+                # Keyed by the task alone.  The key used to include the
+                # result summary, which is not known before a run, so
+                # nothing stored could ever be looked up again.  The action
+                # is the procedure that was followed (the tool sequence).
+                state_key = getattr(self.procedural_memory, "state_key", None)
+                state_hash = (state_key(task) if callable(state_key) else
+                              hashlib.sha256(task.encode()).hexdigest())
                 self.procedural_memory.store(
                     ProceduralExperience(
-                        state_hash=summary_hash,
-                        action=task,
+                        state_hash=state_hash,
+                        action=tool_sequence(result),
                         outcome=result.summary,
                         success=result.success,
                         metadata={"iterations": result.iterations,
@@ -164,7 +203,10 @@ class AgentBridge(BridgeStrategyMixin):
                     behavior = compute_behavior(
                         query_complexity=sig.complexity,
                         answer_type=sig.query_type,
-                        retrieval_confidence=1.0 if result.success else 0.0,
+                        # Same neutral value select_strategy() looks up
+                        # with: the tool loop measures no retrieval
+                        # confidence, and the outcome is already the fitness.
+                        retrieval_confidence=AGENT_RETRIEVAL_CONFIDENCE,
                     )
                     fitness = 1.0 if result.success else 0.0
                     if result.success and result.iterations > 5:
@@ -175,6 +217,10 @@ class AgentBridge(BridgeStrategyMixin):
                         fitness=fitness, behavior=behavior))
             except Exception as exc:
                 log.warning("QD archive: %s", exc)
+        # Playbook: credit the lessons this run was shown, distil new ones.
+        self.learn_lessons(task, result)
+        # Keep the append-only stores within their declared limits.
+        self.maintain()
 
     def suggest_next_study(self) -> Optional[str]:
         """Ask active_learner what the agent should study next.
@@ -190,8 +236,7 @@ class AgentBridge(BridgeStrategyMixin):
                 # Skip topics the memory already covers well
                 if self.memory and query:
                     try:
-                        hits = self.memory.search(query, top_k=1)
-                        if hits and hits[0].get("score", 0) > 0.85:
+                        if self._memory_covers(query):
                             log.debug("Skipping known topic: %s", query[:80])
                             continue
                     except Exception:
@@ -317,7 +362,8 @@ class _BackendRuntimeAdapter:
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
         resp = self._backend.chat(messages, **kwargs)
-        return resp.content
+        # content is None when the model answered with tool calls or nothing
+        return getattr(resp, "content", "") or ""
 
     def close(self) -> None:
         pass
@@ -327,7 +373,21 @@ class _FederatedRetrieverAdapter:
     """Adapts FederatedSearch to the RetrievalEngine.retrieve() interface.
 
     SelfLearningPipeline calls retriever.retrieve(query) -> List[Dict].
-    FederatedSearch exposes federated.search(query, top_k) -> results.
+    FederatedSearch exposes search(query, top_k, indexes) and embeds the
+    query itself, so no vector is passed in.  (``embedder`` is accepted for
+    callers that still pass one; it is not used.)
+
+    Each returned dict is the chunk's metadata plus, as
+    ``RetrievalEngine._retrieve_federated`` produces:
+
+    * ``id``              -- the chunk's own id, else a hash of its content
+                             (stable across queries; a result position is not)
+    * ``federated_index`` -- which index the chunk came from
+    * ``federated_score`` -- the raw rank-fusion (RRF) score.  It is not a
+                             similarity: a perfect match scores about 0.016.
+    * ``score``           -- that score relative to the best hit of this
+                             search (1.0 = best), for callers that order or
+                             boost by score.
     """
 
     def __init__(self, federated: Any, embedder: Any = None, top_k: int = 10):
@@ -337,33 +397,81 @@ class _FederatedRetrieverAdapter:
 
     def retrieve(self, query: str) -> List[Dict[str, Any]]:
         try:
-            query_vec = None
-            if self._embedder and hasattr(self._embedder, "embed_query"):
-                try:
-                    query_vec = self._embedder.embed_query(query)
-                except Exception:
-                    log.debug("Embedding query failed for federated retrieval", exc_info=True)
-            results = self._federated.search(
-                query, top_k=self._top_k, query_vec=query_vec,
-            )
-            return [
-                {
-                    "id": getattr(r, "chunk_id", "") or f"{getattr(r, 'index_name', '')}:{i}",
-                    "content": getattr(r, "content", ""),
-                    "source_path": getattr(r, "source", ""),
-                    "score": getattr(r, "score", 0.0),
-                }
-                for i, r in enumerate(results)
-            ]
+            results = self._federated.search(query, top_k=self._top_k) or []
         except Exception as exc:
-            log.debug("Federated retriever: %s", exc)
+            # Logged as a warning: at debug level a wrong call signature made
+            # every retrieval return [] without anyone noticing.
+            log.warning("Federated retriever failed: %s", exc)
             return []
 
+        def raw_score(result: Any) -> float:
+            try:
+                return float(getattr(result, "score", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        best = max((raw_score(r) for r in results), default=0.0)
+        chunks: List[Dict[str, Any]] = []
+        for r in results:
+            metadata = getattr(r, "metadata", None)
+            meta = dict(metadata) if isinstance(metadata, dict) else {}
+            content = getattr(r, "content", "") or meta.get("content") or ""
+            index_name = getattr(r, "index_name", "") or ""
+            meta["content"] = content
+            meta.setdefault("source_path", getattr(r, "source", "") or "")
+            meta["id"] = str(
+                meta.get("id") or meta.get("chunk_id")
+                or getattr(r, "chunk_id", "")
+                or _content_id(index_name, content))
+            meta["federated_index"] = index_name
+            meta["federated_score"] = raw_score(r)
+            meta["score_kind"] = "rank_fusion"
+            meta["score"] = round(raw_score(r) / best, 6) if best > 0 else 0.0
+            chunks.append(meta)
+        return chunks
+
+
+def _content_id(index_name: str, content: str) -> str:
+    """Stable id for a chunk that carries none: index name + content hash."""
+    digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
+    return f"{index_name}:{digest[:16]}"
+
+
+def _reflection_score_fn(reflection: Any) -> Callable[[str, List[Any], str], float]:
+    """Adapt a ReflectionEngine to BestOfNGenerator's ``reflection_fn``.
+
+    BestOfN calls ``fn(question, context_chunks, candidate) -> 0..1`` with the
+    chunks as plain strings; the engine wants dicts.  Only the two checks
+    that depend on the candidate are run (support and usefulness, in the
+    engine's own 4:3 weighting): chunk relevance is the same for every
+    candidate, so scoring it per candidate would only add model calls.
+    """
+    def score(question: str, context_chunks: List[Any], candidate: str) -> float:
+        chunks = [
+            c if isinstance(c, dict) else {"content": str(c), "source_path": "context"}
+            for c in (context_chunks or [])
+        ]
+        supported = float(reflection.score_support(candidate, chunks))
+        useful = float(reflection.score_usefulness(question, candidate))
+        return max(0.0, min(1.0, (0.4 * supported + 0.3 * useful) / 0.7))
+    return score
+
 # ---------------------------------------------------------------------------
-# Re-export factory from bridge_factory (keeps existing imports working)
+# Lazy compatibility wrappers for bridge_factory exports.
 # ---------------------------------------------------------------------------
-from agent.bridge_factory import create_wired_agent  # noqa: F401
-from agent.bridge_factory import _try_init_continual  # noqa: F401
+
+def create_wired_agent(*args, **kwargs):
+    """Compatibility wrapper that avoids an import cycle at module import time."""
+    from agent.bridge_factory import create_wired_agent as _create_wired_agent
+
+    return _create_wired_agent(*args, **kwargs)
+
+
+def _try_init_continual(*args, **kwargs):
+    """Compatibility wrapper that avoids an import cycle at module import time."""
+    from agent.bridge_factory import _try_init_continual as _factory_try_init_continual
+
+    return _factory_try_init_continual(*args, **kwargs)
 
 
 def _summarize_args(args: Dict[str, Any], max_len: int = 80) -> str:

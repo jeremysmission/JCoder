@@ -85,11 +85,13 @@ class TestIngestChunks:
 
 class TestRunWeeklyScrapeDryRun:
 
-    def test_dry_run(self):
+    def test_dry_run(self, tmp_path):
         from scripts.weekly_scraper import run_weekly_scrape
-        # Dry run with no network calls by using a nonexistent scraper list
-        result = run_weekly_scrape(scrapers=[], dry_run=True)
+        # An empty scraper list runs none of them: no network calls.
+        result = run_weekly_scrape(scrapers=[], dry_run=True,
+                                   output_dir=str(tmp_path / "reports"))
         assert result["ingested"] == 0
+        assert result["scrapers"] == [] and result["total_collected"] == 0
 
     def test_report_structure(self, tmp_path):
         from scripts.weekly_scraper import run_weekly_scrape

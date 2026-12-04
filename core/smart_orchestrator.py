@@ -19,9 +19,10 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from core.orchestrator import AnswerResult, Orchestrator
+from core.context_builder import sources_list
+from core.orchestrator import AnswerResult, Orchestrator, grounded_generate
 from core.corrective_retrieval import CorrectiveRetriever
 from core.reflection import ReflectionEngine
 from core.retrieval_engine import RetrievalEngine
@@ -61,6 +62,8 @@ class SmartOrchestrator:
         corrective: Optional[CorrectiveRetriever] = None,
         confidence_gate: float = 0.2,
         open_knowledge_fallback: bool = False,
+        low_score_threshold: float = 0.15,
+        feedback_router: Optional[Any] = None,
     ):
         self.retriever = retriever
         self.runtime = runtime
@@ -70,6 +73,8 @@ class SmartOrchestrator:
         self.corrective = corrective
         self.confidence_gate = confidence_gate
         self.open_knowledge_fallback = open_knowledge_fallback
+        self.low_score_threshold = low_score_threshold
+        self.feedback_router = feedback_router
 
         # Fallback standard orchestrator for timeout wrapping
         self._base = Orchestrator(retriever, runtime, timeout)
@@ -111,28 +116,47 @@ class SmartOrchestrator:
                 retrieval_strategy=retrieval_meta.get("strategy", "none"),
             )
             self._log_event(query_id, question, result, retrieval_ms, 0)
+            self._route_feedback(question, result, retrieval_meta)
             return result
 
         # Open knowledge fallback: if all retrieved chunks score very low
         if self.open_knowledge_fallback and chunks:
-            max_score = max(
-                (c.get("federated_score", c.get("score", 0.5)) for c in chunks),
-                default=0.0,
-            )
-            if max_score < 0.15:
+            measured = retrieval_meta.get("confidence")
+            if (self.corrective is not None
+                    and getattr(self.corrective, "reflection", None) is not None
+                    and isinstance(measured, (int, float))
+                    and not isinstance(measured, bool)):
+                # Corrective retrieval judged relevance with the reflection
+                # engine: use that 0-1 score.  Raw retrieval scores are not
+                # comparable with the threshold (rank-fusion scores never
+                # exceed a few hundredths however good the match is).
+                max_score = measured
+            elif any(c.get("score_kind") == "rank_fusion" for c in chunks):
+                # Federated search returned these.  Its scores are rank
+                # positions (at most about 1/60), so comparing them with the
+                # threshold sent every federated answer to open knowledge and
+                # threw the retrieved context away.  Without a measured
+                # relevance there is nothing to judge by: keep the chunks.
+                max_score = None
+            else:
+                max_score = max(
+                    (c.get("federated_score", c.get("score", 0.5)) for c in chunks),
+                    default=0.0,
+                )
+            if max_score is not None and max_score < self.low_score_threshold:
                 return self._open_knowledge_answer(
                     query_id, question, retrieval_meta, retrieval_ms)
 
         # --- Step 2: Generation ---
         t_gen = time.time()
-        chunk_texts = [c.get("content", "") for c in chunks]
         sources = sorted({c.get("source_path", "unknown") for c in chunks})
-        response = self.runtime.generate(question, chunk_texts)
+        response = grounded_generate(self.runtime, question, chunks)
         gen_ms = (time.time() - t_gen) * 1000
 
         # --- Step 3: Self-RAG reflection ---
         reflection_scores = {}
         confidence = retrieval_meta.get("confidence", 0.5)
+        reflection_failed = False
 
         if self.reflection:
             try:
@@ -140,6 +164,7 @@ class SmartOrchestrator:
                     question, chunks, response)
                 confidence = reflection_scores.get("confidence", confidence)
             except Exception:
+                reflection_failed = True
                 logger.warning(
                     "Self-RAG reflection failed for query_id=%s, "
                     "proceeding without reflection scores",
@@ -160,6 +185,7 @@ class SmartOrchestrator:
             sources=sources,
             chunk_count=len(chunks),
             chunks=chunks,
+            citations=sources_list(chunks),
             confidence=confidence,
             reflection=reflection_scores,
             retrieval_strategy=retrieval_meta.get("strategy", "standard"),
@@ -169,6 +195,10 @@ class SmartOrchestrator:
         # --- Step 5: Telemetry ---
         self._log_event(
             query_id, question, result, retrieval_ms, gen_ms)
+        # A failed reflection leaves confidence at its unmeasured default
+        # (1.0 for plain retrieval); do not feed that back as an outcome.
+        if not reflection_failed:
+            self._route_feedback(question, result, retrieval_meta)
 
         return result
 
@@ -209,6 +239,12 @@ class SmartOrchestrator:
         "be specific to your codebase.\n\n"
     )
 
+    _OPEN_KNOWLEDGE_SYSTEM_PROMPT = (
+        "You are a code assistant. No indexed sources matched this question, "
+        "so answer from your general knowledge. Say so plainly when you are "
+        "not sure."
+    )
+
     def _open_knowledge_answer(
         self,
         query_id: str,
@@ -221,7 +257,10 @@ class SmartOrchestrator:
         Uses the LLM's parametric knowledge with a clear disclaimer.
         """
         t_gen = time.time()
-        response = self.runtime.generate(question, [])
+        # Without an explicit prompt the runtime default applies, which tells
+        # the model to answer ONLY from the (here empty) context.
+        response = self.runtime.generate(
+            question, [], system_prompt=self._OPEN_KNOWLEDGE_SYSTEM_PROMPT)
         gen_ms = (time.time() - t_gen) * 1000
 
         result = SmartAnswerResult(
@@ -233,4 +272,42 @@ class SmartOrchestrator:
             retrieval_attempts=retrieval_meta.get("attempts", 1),
         )
         self._log_event(query_id, question, result, retrieval_ms, gen_ms)
+        self._route_feedback(question, result, retrieval_meta)
         return result
+
+    def _route_feedback(
+        self,
+        question: str,
+        result: SmartAnswerResult,
+        retrieval_meta: Optional[Dict] = None,
+    ) -> None:
+        """Send the answer outcome into the compounding feedback loop."""
+        if not self.feedback_router:
+            return
+
+        try:
+            from core.feedback_router import Outcome
+
+            metadata: Dict[str, Any] = {
+                "source_files": list(result.sources),
+                "retrieval_attempts": result.retrieval_attempts,
+            }
+            if retrieval_meta and retrieval_meta.get("strategy_id"):
+                metadata["strategy_id"] = retrieval_meta["strategy_id"]
+
+            outcome = Outcome(
+                query=question,
+                answer=result.answer,
+                score=result.confidence,
+                source="smart_orchestrator",
+                category=result.retrieval_strategy,
+                context_chunks=result.chunk_count,
+                metadata=metadata,
+            )
+            self.feedback_router.route(outcome)
+        except Exception:
+            logger.warning(
+                "Feedback routing failed for question=%r",
+                question[:80],
+                exc_info=True,
+            )

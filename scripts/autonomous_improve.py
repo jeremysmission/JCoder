@@ -315,5 +315,19 @@ if __name__ == "__main__":
     parser.add_argument("--eval-set", default=None)
     parser.add_argument("--index-dir", default=None)
     parser.add_argument("--output-dir", default=None)
+    # The retrieval judge in scripts/learning_cycle.py: the active provider
+    # unless --provider / --model / --endpoint say otherwise.
+    from scripts import learning_cycle
+    from scripts.provider_cli import add_provider_arguments, resolve_chat_target
+    add_provider_arguments(parser, learning_cycle.LEGACY_MODEL, learning_cycle.LEGACY_ENDPOINT,
+                           model_env="JCODER_EVAL_MODEL",
+                           endpoint_env="JCODER_OLLAMA_ENDPOINT")
     args = parser.parse_args()
+    learning_cycle.use_chat_target(resolve_chat_target(
+        legacy_model=learning_cycle.LEGACY_MODEL,
+        legacy_endpoint=learning_cycle.LEGACY_ENDPOINT,
+        provider=args.provider, model=args.model, endpoint=args.endpoint,
+        api_key_env=args.api_key_env, model_env="JCODER_EVAL_MODEL",
+        endpoint_env="JCODER_OLLAMA_ENDPOINT", timeout_s=30,
+    ))
     run_autonomous_improvement(args.eval_set, args.index_dir, args.output_dir)

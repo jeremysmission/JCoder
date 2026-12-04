@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Optional
 
 import click
+import httpx
 from rich.console import Console
 from rich.table import Table
 
 import subprocess
 
-from core.config import load_config, _ms_to_seconds, JCoderConfig
+from core.config import load_config, ensure_provider, _ms_to_seconds, JCoderConfig
 from core.embedding_engine import EmbeddingEngine, DualEmbeddingEngine
 from core.eval_guard import save_hashes, verify_hashes
 from core.index_engine import IndexEngine
@@ -27,6 +28,23 @@ from ingestion.chunker import Chunker
 from ingestion.repo_loader import RepoLoader
 
 console = Console()
+
+
+def _load_index(index, index_name: str, config) -> None:
+    """Load an index, or say which one is missing and how to build it."""
+    try:
+        index.load(index_name)
+    except FileNotFoundError as exc:
+        raise click.ClickException(
+            f"Index '{index_name}' not found in {config.storage.index_dir}. "
+            f"Build it with: jcoder ingest <path> --index-name {index_name}"
+        ) from exc
+
+
+def _server_error(config, exc: Exception) -> str:
+    return (f"Model server request failed ({type(exc).__name__}: {exc}). "
+            f"LLM: {config.llm.endpoint}  embedder: {config.embedder.endpoint}. "
+            f"Check with: jcoder provider test / jcoder doctor check")
 
 
 def _ensure_download_queue_running() -> None:
@@ -50,6 +68,20 @@ def _build_embedder(config: JCoderConfig, gate: NetworkGate):
     return EmbeddingEngine(cfg, timeout=timeout, gate=gate)
 
 
+def _context_options(config: JCoderConfig):
+    """Context-builder settings from default.yaml (None = plain top N)."""
+    retrieval = config.retrieval
+    if not retrieval.context_builder:
+        return None
+    from core.context_builder import ContextOptions
+    return ContextOptions.from_mapping({
+        "mmr_lambda": retrieval.mmr_lambda,
+        "neighbor_window": retrieval.neighbor_window,
+        "max_passage_chars": retrieval.max_passage_chars,
+        "context_order": retrieval.context_order,
+    })
+
+
 def _build_pipeline(config: JCoderConfig, mock: bool = False,
                     eval_mode: bool = False):
     """Wire up the full retrieval + generation pipeline from config."""
@@ -63,6 +95,7 @@ def _build_pipeline(config: JCoderConfig, mock: bool = False,
         reranker = MockReranker()
         runtime = MockLLM()
     else:
+        ensure_provider(config)
         embedder = _build_embedder(config, gate)
         reranker = Reranker(config.reranker, _ms_to_seconds(p.timeout_rerank_ms), gate=gate)
         runtime = Runtime(config.llm, _ms_to_seconds(p.timeout_generate_ms), gate=gate,
@@ -79,32 +112,78 @@ def _build_pipeline(config: JCoderConfig, mock: bool = False,
         embedder, index, reranker,
         top_k=min(config.retrieval.top_k, p.max_chunks_retrieved),
         rerank_top_n=min(config.retrieval.rerank_top_n, p.max_rerank_n),
+        context_options=_context_options(config),
+        local_rerank=bool(config.retrieval.local_rerank) and not mock,
     )
     timeout = _ms_to_seconds(p.timeout_generate_ms) + _ms_to_seconds(p.timeout_retrieve_ms)
     orchestrator = Orchestrator(retriever, runtime, timeout=timeout)
     return embedder, index, retriever, runtime, orchestrator
 
 
-@click.group()
-@click.option("--config-dir", default=None, help="Path to config directory")
-@click.option("--mock", is_flag=True, default=False, help="Use mock backends (no vLLM needed)")
+class _JCoderGroup(click.Group):
+    """The root group: no model server ends any command with one message.
+
+    Commands resolve the model server lazily, in many places.  Handling
+    "detached" and "nothing is running" here means none of them can fall
+    through to a traceback or, worse, to a legacy endpoint.
+    """
+
+    def invoke(self, ctx):
+        from core.providers import ProviderError
+        try:
+            return super().invoke(ctx)
+        except ProviderError as exc:
+            # Detached, nothing running, unknown or unreachable provider:
+            # the message says what to do; a traceback adds nothing.
+            raise click.ClickException(str(exc)) from exc
+
+
+@click.group(cls=_JCoderGroup)
+@click.option("--config-dir", default=None,
+              type=click.Path(exists=True, file_okay=False),
+              help="Path to config directory")
+@click.option("--mock", is_flag=True, default=False,
+              help="Use mock backends (no model server needed)")
 @click.pass_context
 def cli(ctx, config_dir: Optional[str], mock: bool):
     """JCoder -- Local AI coding assistant."""
     ctx.ensure_object(dict)
-    ctx.obj["config"] = load_config(config_dir)
+    # The model provider is resolved lazily (ensure_provider) by the commands
+    # that actually talk to a model, not here on every invocation.
+    if config_dir:
+        # agent, doctor, interactive and bench-search load their own config;
+        # they silently used the default directory whatever was passed here.
+        # They all honour this variable.  Restored when the command ends so
+        # an in-process caller (tests, the GUI catalog) is not left with it.
+        previous = os.environ.get("JCODER_CONFIG_DIR")
+        os.environ["JCODER_CONFIG_DIR"] = str(Path(config_dir).resolve())
+
+        def _restore_config_dir() -> None:
+            if previous is None:
+                os.environ.pop("JCODER_CONFIG_DIR", None)
+            else:
+                os.environ["JCODER_CONFIG_DIR"] = previous
+
+        ctx.call_on_close(_restore_config_dir)
+    try:
+        ctx.obj["config"] = load_config(config_dir, resolve_provider=False)
+    except (TypeError, ValueError) as exc:
+        # yaml.YAMLError is a ValueError-free Exception subclass; see below.
+        raise click.ClickException(f"Invalid config: {exc}") from exc
+    except Exception as exc:
+        if type(exc).__module__.startswith("yaml"):
+            raise click.ClickException(f"Invalid config (YAML): {exc}") from exc
+        raise
     ctx.obj["mock"] = mock
     # Note: _ensure_download_queue_running() is NOT called here to
     # avoid hidden side effects on every CLI invocation.  Use the
     # download subcommand or call it explicitly when needed.
 
 
-@cli.command()
-@click.pass_context
-def doctor(ctx):
-    """Check environment readiness."""
-    from cli.doctor import run_doctor
-    run_doctor(ctx.obj["config"])
+# `jcoder doctor` lives in cli/doctor_cmd.py (registered at the bottom of this
+# file).  A second command with the same name used to be defined here; click
+# keeps only the last one registered, so it was unreachable.  Its service
+# check is now `jcoder doctor services`.
 
 
 @cli.command()
@@ -122,7 +201,8 @@ def ingest(ctx, path: str, index_name: str):
 
     if not chunks:
         console.print("[bold red]No chunks produced. Check path and supported extensions.")
-        return
+        # Exit non-zero: scripts and the GUI ("Completed") read the exit code.
+        raise SystemExit(1)
 
     mock = ctx.obj.get("mock", False)
     dim = config.embedder.dimension or 768
@@ -167,8 +247,11 @@ def ingest(ctx, path: str, index_name: str):
     p = config.policies
     index = IndexEngine(dim, config.storage, config.retrieval.rrf_k,
                         gpu_safety_margin_mb=p.gpu_memory_safety_margin_mb)
-    index.add_vectors(all_vectors, chunks)
-    index.save(index_name)
+    try:
+        index.add_vectors(all_vectors, chunks)
+        index.save(index_name)
+    finally:
+        index.close()
 
     console.print(f"[bold green][OK] Ingested {len(chunks)} chunks into index '{index_name}'")
 
@@ -184,17 +267,28 @@ def ask(ctx, question: str, index_name: str):
     embedder, index, retriever, runtime, orchestrator = _build_pipeline(config, mock=mock)
 
     try:
-        index.load(index_name)
+        _load_index(index, index_name, config)
         console.print(f"Loaded index '{index_name}' ({index.count} chunks)")
 
         with console.status("Thinking..."):
-            result = orchestrator.answer(question)
+            try:
+                result = orchestrator.answer(question)
+            except httpx.HTTPError as exc:
+                raise click.ClickException(_server_error(config, exc)) from exc
 
         console.print()
         console.print(result.answer)
         console.print()
 
-        if result.sources:
+        if getattr(result, "citations", None):
+            # Numbered as the model saw them, so [2] in the answer can be
+            # looked up here (document, section and pages for libraries).
+            table = Table(title="Sources")
+            table.add_column("Source")
+            for line in result.citations:
+                table.add_row(line)
+            console.print(table)
+        elif result.sources:
             table = Table(title="Sources")
             table.add_column("File")
             for src in result.sources:
@@ -319,17 +413,20 @@ def evaluate(ctx, benchmark: Optional[str], index_name: str, diagnose_retrieval:
         if error:
             console.print(f"[bold red][FAIL] {error}")
             console.print("Benchmarks may have been tampered with. Aborting.")
-            return
+            raise SystemExit(1)
 
     mock = ctx.obj.get("mock", False)
     embedder, index, retriever, runtime, orchestrator = _build_pipeline(
         config, mock=mock, eval_mode=True)
 
     try:
-        index.load(index_name)
+        _load_index(index, index_name, config)
 
         with open(benchmark, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if not data:
+            # The score lines below divide by the number of questions.
+            raise click.ClickException(f"Benchmark file contains no questions: {benchmark}")
 
         console.print(f"Running {len(data)} benchmark questions...")
 
@@ -626,7 +723,13 @@ def measure(ctx, run_bench: bool, allow_wait: bool):
     # -- endpoints --
     llm_ok, llm_ms, llm_path = _probe_endpoint(config.llm.endpoint)
     embed_ok, embed_ms, embed_path = _probe_endpoint(config.embedder.endpoint)
-    rerank_ok, rerank_ms, rerank_path = _probe_endpoint(config.reranker.endpoint)
+    # A disabled reranker (the default) has no server; requiring one made
+    # `--run-bench` skip every probe on a healthy setup.
+    reranker_on = bool(config.reranker.enabled)
+    if reranker_on:
+        rerank_ok, rerank_ms, rerank_path = _probe_endpoint(config.reranker.endpoint)
+    else:
+        rerank_ok, rerank_ms, rerank_path = False, None, None
 
     endpoints = {
         "llm_models_ok": llm_ok,
@@ -648,7 +751,7 @@ def measure(ctx, run_bench: bool, allow_wait: bool):
     }
 
     if run_bench:
-        all_up = llm_ok and embed_ok and rerank_ok
+        all_up = llm_ok and embed_ok and (rerank_ok or not reranker_on)
         if all_up:
             console.print("Running performance benchmarks...")
             _run_bench_probes(config, performance, allow_wait)
@@ -714,6 +817,10 @@ from cli.doctor_cmd import doctor_cmd      # noqa: E402
 from cli.repl_cmd import interactive       # noqa: E402
 from cli.bench_cmd import bench_search     # noqa: E402
 from cli.gui_cmd import gui_cmd            # noqa: E402
+from cli.provider_cmd import provider_cmd  # noqa: E402
+from cli.attach_cmd import attach_cmd, detach_cmd, status_cmd  # noqa: E402
+from cli.skills_cmd import skills_cmd      # noqa: E402
+from cli.library_cmd import library_cmd    # noqa: E402
 
 cli.add_command(evolve_cmd)
 cli.add_command(harvest_cmd)
@@ -724,3 +831,9 @@ cli.add_command(doctor_cmd)
 cli.add_command(interactive)
 cli.add_command(bench_search)
 cli.add_command(gui_cmd)
+cli.add_command(provider_cmd)
+cli.add_command(attach_cmd)
+cli.add_command(detach_cmd)
+cli.add_command(status_cmd)
+cli.add_command(skills_cmd)
+cli.add_command(library_cmd)

@@ -55,8 +55,10 @@ class PrismaTracker:
         self._conn.execute("PRAGMA busy_timeout=30000")
         # Buffered inserts dramatically reduce commit overhead under stress.
         self._pending_rows: List[Tuple[str, str, str, str, float, str]] = []
-        # Defer flushes so hot-path logging avoids per-row commit overhead.
-        self._flush_every = 20000
+        # Batch commits so hot-path logging avoids per-row commit overhead,
+        # but keep the batch small: buffered rows are lost if the process
+        # dies (or the caller never reaches close()) before the next flush.
+        self._flush_every = 200
         self._closed = False
         self._ensure_db_ready()
         # In-memory title cache to avoid repeated lookups
@@ -65,10 +67,33 @@ class PrismaTracker:
     def _ensure_db_ready(self) -> None:
         """Initialize schema once per database path in the current process."""
         with self._initialized_lock:
-            if self._db_key in self._initialized_paths:
+            # The per-process cache alone is not enough: the file may have
+            # been deleted and re-created since the path was first seen.
+            if self._db_key in self._initialized_paths and self._has_schema():
                 return
             self._init_db()
             self._initialized_paths.add(self._db_key)
+
+    def _has_schema(self) -> bool:
+        try:
+            row = self._conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'prisma_log'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return row is not None
+
+    def _require_open(self) -> None:
+        """Raise the same error as _log() instead of failing on a None conn."""
+        if self._closed or self._conn is None:
+            raise RuntimeError("PrismaTracker is closed")
+
+    def __enter__(self) -> "PrismaTracker":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     def _init_db(self) -> None:
         for attempt in range(20):
@@ -142,6 +167,7 @@ class PrismaTracker:
         with self._lock:
             if content_hash in self._title_cache:
                 return self._title_cache[content_hash]
+            self._require_open()
             cur = self._conn.execute(
                 "SELECT title, source FROM prisma_log "
                 "WHERE content_hash = ? LIMIT 1",
@@ -197,6 +223,7 @@ class PrismaTracker:
     def flow_counts(self) -> Dict[str, int]:
         """Return counts per stage."""
         with self._lock:
+            self._require_open()
             self._flush_locked()
             cur = self._conn.execute(
                 "SELECT stage, COUNT(*) FROM prisma_log GROUP BY stage"
@@ -207,6 +234,7 @@ class PrismaTracker:
     def exclusion_reasons(self, stage: str) -> List[Tuple[str, int]]:
         """Grouped counts of exclusion reasons that mention a given stage."""
         with self._lock:
+            self._require_open()
             self._flush_locked()
             cur = self._conn.execute(
                 "SELECT reason, COUNT(*) FROM prisma_log "

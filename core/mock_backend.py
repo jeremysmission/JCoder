@@ -75,7 +75,10 @@ class MockReranker:
 class MockLLM:
     """Returns top sources + extracted snippets. No reasoning, just citation plumbing test."""
 
-    def generate(self, question: str, context_chunks: List[str]) -> str:
+    def generate(self, question: str, context_chunks: List[str],
+                 system_prompt=None, temperature=None, max_tokens=None) -> str:
+        # Same signature as Runtime.generate: callers that pass a per-call
+        # system prompt or budget must also work under --mock.
         if not context_chunks:
             return "No context provided."
 

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from . import recency as _recency
 from .embedding_engine import EmbeddingEngine
 from .index_engine import IndexEngine
 
@@ -91,7 +92,13 @@ class FederatedSearch:
         cache_maxsize: int = 128,
         cache_ttl_s: float = 300.0,
         min_quality: int = 0,
+        recency: Optional[Dict[str, Any]] = None,
     ):
+        # Recency bias, per index: {"indexes": [names] or "*",
+        # "half_life_days": 30, "strength": 0.3, "floor": 0.25}.  Meant for
+        # indexes whose content ages (agent memory, harvested research), not
+        # for reference books.  None or no index names = off.
+        self._recency = self._parse_recency(recency)
         self._indexes: Dict[str, IndexEngine] = {}
         self._weights: Dict[str, float] = {}
         self._embedder = embedding_engine
@@ -101,6 +108,8 @@ class FederatedSearch:
         self._pool: Optional[ThreadPoolExecutor] = None
         self._pool_lock = threading.Lock()
         self._cache = _SearchCache(maxsize=cache_maxsize, ttl_s=cache_ttl_s)
+        # Index generations the cached results were computed against.
+        self._cached_generations: tuple = ()
 
     # -- Index management --------------------------------------------------
 
@@ -138,6 +147,13 @@ class FederatedSearch:
         4. Deduplicate by content hash.
         5. Return top_k ranked results.
         """
+        # Results cached before an index was updated (add_vectors / save /
+        # load bump IndexEngine._generation) must not be served afterwards.
+        generations = self._index_generations()
+        if generations != self._cached_generations:
+            self._cache.invalidate()
+            self._cached_generations = generations
+
         # Check cache first
         cache_key = self._cache.make_key(query, top_k, indexes)
         cached = self._cache.get(cache_key)
@@ -148,20 +164,25 @@ class FederatedSearch:
         if not targets:
             return []
 
-        query_vector = None
-        if self._embedder is not None:
-            query_vector = self._embedder.embed_single(query)
+        query_vectors = self._query_vectors(query, targets)
 
         # Parallel search across all targeted indexes
-        per_index = self._search_all(targets, query, query_vector, top_k)
+        per_index = self._search_all(targets, query, query_vectors, top_k)
 
         # RRF merge with dedup
+        now = time.time()
         merged: Dict[str, Dict[str, Any]] = {}
         for name, results in per_index:
             weight = self._weights[name]
+            age_shift: List[float] = []
+            if results and self._recency_applies(name):
+                results, age_shift = self._order_by_recency(
+                    results, now, keyword_only=query_vectors.get(name) is None)
             for rank, (score, meta) in enumerate(results):
-                rrf_score = weight * (1.0 / (self._rrf_k + rank + 1))
-                content = meta.get("content", "")
+                position = rank + (age_shift[rank] if age_shift else 0.0)
+                rrf_score = weight * (1.0 / (self._rrf_k + position + 1))
+                # "content" can be present but None (e.g. contentless FTS5)
+                content = meta.get("content") or ""
                 h = _content_hash(content)
 
                 if h in merged:
@@ -197,6 +218,24 @@ class FederatedSearch:
             return []
         return self.search(query, top_k=top_k, indexes=[index_name])
 
+    def neighbors(self, meta: Dict[str, Any], before: int = 1, after: int = 1
+                  ) -> List[Dict[str, Any]]:
+        """Passages around a search hit, from the index it came from.
+
+        Empty when that index does not record where a passage sits in its
+        document (the older index formats).
+        """
+        index = self._indexes.get(str(meta.get("federated_index", "")))
+        fetch = getattr(index, "neighbors", None)
+        if index is None or not callable(fetch):
+            return []
+        try:
+            found = fetch(meta, before, after)
+        except Exception as exc:
+            log.debug("Neighbour lookup failed: %s", exc)
+            return []
+        return found if isinstance(found, list) else []
+
     # -- Info --------------------------------------------------------------
 
     def list_indexes(self) -> List[Dict[str, Any]]:
@@ -222,13 +261,140 @@ class FederatedSearch:
         }
 
     def close(self):
-        """Shut down the thread pool (if active)."""
+        """Shut down the thread pool (if active) and release index handles.
+
+        Index connections reopen lazily on the next search, so registered
+        engines stay usable; closing them here releases the SQLite file
+        locks (Windows cannot replace or delete an open index DB).
+        """
         with self._pool_lock:
             if self._pool is not None:
                 self._pool.shutdown(wait=True, cancel_futures=True)
                 self._pool = None
+        for index in list(self._indexes.values()):
+            close = getattr(index, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:
+                    log.debug("Index close failed: %s", exc)
 
     # -- Internals ---------------------------------------------------------
+
+    @staticmethod
+    def _parse_recency(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        names = raw.get("indexes")
+        if names in ("*", "all"):
+            selected: Any = "*"
+        elif isinstance(names, (list, tuple, set)) and names:
+            selected = {str(n) for n in names}
+        else:
+            return None
+        try:
+            return {
+                "indexes": selected,
+                "half_life_days": float(raw.get("half_life_days",
+                                                _recency.DEFAULT_HALF_LIFE_DAYS)),
+                "strength": min(1.0, max(0.0, float(raw.get("strength",
+                                                            _recency.DEFAULT_STRENGTH)))),
+                "floor": min(1.0, max(0.0, float(raw.get("floor", _recency.DEFAULT_FLOOR)))),
+            }
+        except (TypeError, ValueError):
+            log.warning("Ignoring invalid recency settings: %r", raw)
+            return None
+
+    def _recency_applies(self, name: str) -> bool:
+        if not self._recency or self._recency["strength"] <= 0:
+            return False
+        selected = self._recency["indexes"]
+        return selected == "*" or name in selected
+
+    def _order_by_recency(self, results: List, now: float, keyword_only: bool
+                          ) -> Tuple[List, List[float]]:
+        """Reorder one index's results by relevance x freshness.
+
+        Returns the reordered results and, for each, an age shift in
+        [0, 1) to add to its rank.
+
+        Rank-fusion scores are nearly flat (1/61, 1/62, ...): scaling them
+        by age would let any newer passage overtake a far better older one.
+        Keyword scores do say how much better a match is, so the blend is
+        done inside the index on scores scaled to its best hit, and the
+        fused rank follows the new order.  Between indexes, age moves a
+        result by less than one rank: it settles ties and nothing more.
+        """
+        settings = self._recency
+        strength = settings["strength"]
+        scores = [float(score) for score, _meta in results]
+        top = max(scores)
+        kind = results[0][1].get("score_kind") if isinstance(results[0][1], dict) else None
+        magnitudes = (kind == "bm25") if kind else keyword_only
+        usable = magnitudes and top > 0 and min(scores) >= 0
+        total = len(results)
+        rows = []
+        for position, (score, meta) in enumerate(results):
+            relevance = scores[position] / top if usable else 1.0 - position / total
+            stamp = self._timestamp_of(meta)
+            position_in_index = meta.get("insert_position") if isinstance(meta, dict) else None
+            if _recency.age_days(stamp, now) is None and position_in_index is not None:
+                # No date stored: the latest rows added count as the newest.
+                floor = settings["floor"]
+                freshness = floor + (1.0 - floor) * float(position_in_index)
+            else:
+                freshness = _recency.recency_weight(
+                    stamp, now,
+                    half_life_days=settings["half_life_days"], floor=settings["floor"])
+            blended = relevance * ((1.0 - strength) + strength * freshness)
+            rows.append((blended, position, score, meta, strength * (1.0 - freshness)))
+        rows.sort(key=lambda row: (-row[0], row[1]))
+        return [(row[2], row[3]) for row in rows], [row[4] for row in rows]
+
+    @staticmethod
+    def _timestamp_of(meta: Dict[str, Any]) -> Any:
+        for key in ("ingested_at", "timestamp", "created_at", "ingestion_date",
+                    "updated_at", "date"):
+            value = meta.get(key)
+            if value:
+                return value
+        return None
+
+    def _query_vectors(self, query: str, targets: List[str]) -> Dict[str, Any]:
+        """Query vector for each target index that can use one.
+
+        Nothing is embedded when no target has vectors.  Indexes embedded
+        with a query prefix get a vector made with that prefix; the query
+        is embedded once per distinct prefix.  An embedder outage degrades
+        to keyword search instead of failing the whole search.
+        """
+        vectors: Dict[str, Any] = {}
+        if self._embedder is None:
+            return vectors
+        by_prefix: Dict[str, Any] = {}
+        for name in targets:
+            index = self._indexes[name]
+            if getattr(index, "has_vectors", True) is False:
+                continue
+            prefix = getattr(index, "query_prefix", "")
+            prefix = prefix if isinstance(prefix, str) else ""
+            if prefix not in by_prefix:
+                try:
+                    by_prefix[prefix] = self._embedder.embed_single(prefix + query)
+                except Exception as exc:
+                    log.warning("Query embedding failed (keyword search only): %s", exc)
+                    by_prefix[prefix] = None
+            if by_prefix[prefix] is not None:
+                vectors[name] = by_prefix[prefix]
+        return vectors
+
+    def _index_generations(self) -> tuple:
+        """Content generation of every registered index (0 if unknown)."""
+        out = []
+        for name, index in list(self._indexes.items()):
+            generation = getattr(index, "_generation", 0)
+            out.append((name, generation if isinstance(generation, int) else 0))
+        return tuple(out)
 
     def _resolve_targets(self, indexes: Optional[List[str]]) -> List[str]:
         """Return list of valid index names to search."""
@@ -243,15 +409,25 @@ class FederatedSearch:
         query_vector: Optional[np.ndarray],
         top_k: int,
     ) -> List[Tuple[str, List]]:
-        """Search all target indexes, parallel when >1 index."""
+        """Search all target indexes, parallel when >1 index.
+
+        ``query_vector`` is one vector for every index, or a dict of
+        vectors by index name (indexes without an entry search by keyword).
+        """
         mq = self._min_quality
+
+        def vector_for(name: str):
+            if isinstance(query_vector, dict):
+                return query_vector.get(name)
+            return query_vector
+
         if len(targets) <= 1:
             # Single index -- no thread overhead
             results = []
             for name in targets:
                 r = self._search_single(
-                    self._indexes[name], query, query_vector, top_k,
-                    min_quality=mq,
+                    self._indexes[name], query, vector_for(name), top_k,
+                    min_quality=mq, with_position=self._recency_applies(name),
                 )
                 results.append((name, r))
             return results
@@ -264,8 +440,8 @@ class FederatedSearch:
 
         def _do_search(name: str) -> Tuple[str, List]:
             r = self._search_single(
-                self._indexes[name], query, query_vector, top_k,
-                min_quality=mq,
+                self._indexes[name], query, vector_for(name), top_k,
+                min_quality=mq, with_position=self._recency_applies(name),
             )
             return (name, r)
 
@@ -296,19 +472,41 @@ class FederatedSearch:
         query_vector: Optional[np.ndarray],
         k: int,
         min_quality: int = 0,
+        with_position: bool = False,
     ) -> List:
-        """Search one IndexEngine, using hybrid or FTS5-only."""
+        """Search one IndexEngine, using hybrid or FTS5-only.
+
+        ``with_position`` asks an index without stored dates for each hit's
+        place in insertion order, which recency then uses as its clock.
+        """
+        # Lazy FTS5: no metadata preloaded, query DB directly. This must be
+        # checked before the hybrid path: sparse-only engines still carry an
+        # (empty) FAISS index object, and hybrid_search maps keyword hits
+        # through metadata, which is empty here.
+        if not index.metadata and getattr(index, "is_document_index", False) is True:
+            # Document index: keyword search, plus vectors when it has them.
+            return index.hybrid_search(query_vector, query_text, k)
+        if not index.metadata and hasattr(index, "search_fts5_direct"):
+            if with_position:
+                try:
+                    return index.search_fts5_direct(
+                        query_text, k, min_quality=min_quality, with_position=True)
+                except TypeError:
+                    pass                  # an index type that cannot report it
+            return index.search_fts5_direct(query_text, k, min_quality=min_quality)
         if query_vector is not None and index.index is not None:
             return index.hybrid_search(query_vector, query_text, k)
-        # Lazy FTS5: no metadata preloaded, query DB directly
-        if not index.metadata and hasattr(index, "search_fts5_direct"):
-            return index.search_fts5_direct(query_text, k, min_quality=min_quality)
         # FTS5 with preloaded metadata (small indexes, .meta.json)
         kw_results = index.search_keywords(query_text, k)
         results = []
+        total = len(index.metadata)
         for idx, score in kw_results:
-            if 0 <= idx < len(index.metadata):
-                results.append((score, index.metadata[idx]))
+            if 0 <= idx < total:
+                meta = index.metadata[idx]
+                if with_position and isinstance(meta, dict):
+                    # Rows are kept in the order they were added.
+                    meta = dict(meta, insert_position=(idx + 1) / total)
+                results.append((score, meta))
         return results
 
     @staticmethod
@@ -317,7 +515,7 @@ class FederatedSearch:
     ) -> SearchResult:
         """Build a SearchResult from index metadata."""
         return SearchResult(
-            content=meta.get("content", ""),
+            content=meta.get("content") or "",
             source=meta.get("source_path", meta.get("source", "")),
             index_name=index_name,
             score=score,

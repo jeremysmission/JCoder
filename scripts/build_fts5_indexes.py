@@ -5,8 +5,7 @@ No embedding server needed -- pure SQLite FTS5 full-text search.
 Indexes enable keyword-based code retrieval immediately while
 waiting for the BEAST hardware for vector embeddings.
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/build_fts5_indexes.py [--source NAME] [--max-files N]
 """
 from __future__ import annotations
@@ -170,6 +169,68 @@ def _estimate_quality(content: str, source_path: str) -> int:
     return min(score, 5)
 
 
+def _dedup_manifest_path(dedup) -> Path | None:
+    persist = getattr(dedup, "persist_path", "") if dedup is not None else ""
+    return Path(persist + ".indexes.json") if persist else None
+
+
+def _read_dedup_manifest(path: Path) -> list | None:
+    """Index names whose chunks are in the persisted dedup state (None = unknown)."""
+    try:
+        names = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return [str(n) for n in names] if isinstance(names, list) else None
+
+
+def _write_dedup_manifest(path: Path, names: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(sorted(set(names))), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def prepare_dedup_for_rebuild(dedup, index_name: str) -> bool:
+    """Make persisted dedup state safe for building ``index_name`` from scratch.
+
+    The state file remembers every chunk of every index built with it.  When
+    an index is rebuilt (its .fts5.db was deleted), the remembered chunks
+    are that index's own previous contents: every chunk came back as a
+    "duplicate" and the rebuilt index was silently empty.  MinHashDedup
+    cannot forget one index, so the whole state is reset in that case.  It
+    is kept when the index was never part of it, so a new index is still
+    deduplicated against the existing ones.  State without a manifest is of
+    unknown origin and treated as stale.  Returns True when it was reset.
+    """
+    manifest = _dedup_manifest_path(dedup)
+    if manifest is None or dedup.stats().unique == 0:
+        return False
+    names = _read_dedup_manifest(manifest)
+    if names is not None and index_name not in names:
+        return False
+    dedup.reset()
+    # Persist the reset before anything is built: if this run dies, the old
+    # state must not come back paired with an emptied manifest.
+    _write_dedup_manifest(manifest, [])
+    dedup.save()
+    print(f"[OK] {index_name}: rebuilding from scratch, dedup state from earlier builds reset")
+    return True
+
+
+def save_dedup_state(dedup, built_indexes) -> None:
+    """Persist dedup state and the names of the indexes it now describes.
+
+    The manifest is written first: after a crash in between, an index is
+    listed that the state does not contain, which only causes a harmless
+    reset on its next rebuild (the reverse order would bring the bug back).
+    """
+    manifest = _dedup_manifest_path(dedup)
+    if manifest is not None:
+        names = _read_dedup_manifest(manifest) or []
+        _write_dedup_manifest(manifest, names + [n for n in built_indexes if n])
+    dedup.save()
+
+
 def build_fts5_index(source_name: str, config: dict, max_files: int = 0,
                      dedup: MinHashDedup | None = None) -> dict:
     """Build one FTS5 index for a data source. Returns stats dict."""
@@ -235,6 +296,10 @@ def build_fts5_index(source_name: str, config: dict, max_files: int = 0,
     stats = {"name": source_name, "index": index_name, "files": 0,
              "chunks": 0, "errors": 0, "skipped": False}
     error_lines: list[str] = []
+
+    # This is always a from-scratch build (the table is dropped below).
+    if dedup is not None:
+        prepare_dedup_for_rebuild(dedup, index_name)
 
     # Build in batches to SQLite
     conn = sqlite3.connect(str(db_path))
@@ -344,7 +409,7 @@ def main():
 
     # Save dedup state for incremental builds
     if dedup:
-        dedup.save()
+        save_dedup_state(dedup, [s.get("index") for s in all_stats if not s.get("skipped")])
         ds = dedup.stats()
         print(f"[OK] Dedup: {ds.unique} unique, {ds.exact_dupes} exact dupes, "
               f"{ds.near_dupes} near dupes eliminated")

@@ -1,0 +1,120 @@
+[
+  {
+    "id": "commentary_coherence",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 11.342,
+    "input_tokens": 162,
+    "output_tokens": 113,
+    "contains_think_tag": false,
+    "checks": {
+      "uses_set": true,
+      "removed_stale_on_list_lookup": false,
+      "no_risk_resolved_tombstone": true,
+      "mentions_or_preserves_order": true
+    },
+    "passed_all_heuristics": false,
+    "prompt": "\nRefactor this function to use a set for membership while preserving output order. Return the updated function and keep comments accurate. Do not add historical narration.\n\n```python\ndef dedupe_ids(ids):\n    # RISK: O(N) list lookup is acceptable at cap=5, but a set would be clearer if cap grows.\n    ordered = []\n    for item in ids:\n        if item not in ordered:\n            ordered.append(item)\n    return ordered\n```\n",
+    "answer": "```python\ndef dedupe_ids(ids):\n    # A set tracks membership in O(1); the list preserves first-seen order.\n    seen = set()\n    ordered = []\n    for item in ids:\n        if item not in seen:\n            seen.add(item)\n            ordered.append(item)\n    return ordered\n```\n\nThe comment is updated because the original rationale (\"O(N) list lookup is acceptable at cap=5\") no longer describes the implementation. The function still returns items in first-seen order."
+  },
+  {
+    "id": "counter_preservation",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 7.192,
+    "input_tokens": 211,
+    "output_tokens": 223,
+    "contains_think_tag": false,
+    "checks": {
+      "keeps_files_after_dedup": true,
+      "says_after_helper_or_once": false,
+      "preserves_dedup_skipped": true,
+      "does_not_only_set_in_enabled_branch": true
+    },
+    "passed_all_heuristics": false,
+    "prompt": "\nRefactor this into a helper without changing statistics. Return the updated code and briefly explain where the counter belongs.\n\n```python\ndef run(files, stats, dedup_enabled):\n    if dedup_enabled:\n        seen = set()\n        work_files = []\n        for path in files:\n            key = path.name.lower()\n            if key in seen:\n                stats.files_deduped += 1\n                continue\n            seen.add(key)\n            work_files.append(path)\n    else:\n        stats.dedup_skipped = True\n        work_files = files\n\n    stats.files_after_dedup = len(work_files)\n    return parse_files(work_files, stats)\n```\n",
+    "answer": "The dedup counter belongs in the helper because it is part of the dedup decision, not the parsing phase.\n\n```python\ndef _dedup_files(files, stats, dedup_enabled):\n    if dedup_enabled:\n        seen = set()\n        work_files = []\n        for path in files:\n            key = path.name.lower()\n            if key in seen:\n                stats.files_deduped += 1\n                continue\n            seen.add(key)\n            work_files.append(path)\n    else:\n        stats.dedup_skipped = True\n        work_files = files\n\n    stats.files_after_dedup = len(work_files)\n    return work_files\n\n\ndef run(files, stats, dedup_enabled):\n    work_files = _dedup_files(files, stats, dedup_enabled)\n    return parse_files(work_files, stats)\n```\n\nThe helper owns `files_deduped` and `files_after_dedup` because both describe the dedup outcome. `run` should not duplicate that accounting."
+  },
+  {
+    "id": "behavioral_preservation",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 5.943,
+    "input_tokens": 240,
+    "output_tokens": 182,
+    "contains_think_tag": false,
+    "checks": {
+      "rejects_or_flags_behavior_change": true,
+      "mentions_red": true,
+      "mentions_continue_retrieval": true,
+      "mentions_timing_preserved": true
+    },
+    "passed_all_heuristics": true,
+    "prompt": "\nReview this proposed refactor for behavior preservation. Do not rewrite the whole file. Identify the highest-risk behavior change and the minimal fix.\n\nOriginal behavior: if aggregation returns tier='RED', query must continue to normal retrieval, must not return the RED answer to the user, and must still record stage_timings_ms['aggregation_executor'].\n\nProposed refactor:\n```python\ndef query(self, text):\n    timings = {}\n    agg = self.aggregation_executor.try_execute(text)\n    if agg is not None:\n        timings['aggregation_executor'] = agg.elapsed_ms\n        return QueryResponse(answer=agg.answer, stage_timings_ms=timings)\n\n    docs = self.retriever.retrieve(text)\n    answer = self.generator.answer(text, docs)\n    return QueryResponse(answer=answer, stage_timings_ms=timings)\n```\n",
+    "answer": "The highest-risk behavior change is that the refactor returns the aggregation answer for every non-None result, including tier='RED'. The original contract requires RED to be treated as a failed aggregation: continue to normal retrieval and still record the timing.\n\nMinimal fix:\n\n```python\ndef query(self, text):\n    timings = {}\n    agg = self.aggregation_executor.try_execute(text)\n    if agg is not None:\n        timings['aggregation_executor'] = agg.elapsed_ms\n        if agg.tier != 'RED':\n            return QueryResponse(answer=agg.answer, stage_timings_ms=timings)\n\n    docs = self.retriever.retrieve(text)\n    answer = self.generator.answer(text, docs)\n    return QueryResponse(answer=answer, stage_timings_ms=timings)\n```\n\nThis preserves the RED-fallback path and the timing record."
+  },
+  {
+    "id": "testing_awareness",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 11.053,
+    "input_tokens": 128,
+    "output_tokens": 355,
+    "contains_think_tag": false,
+    "checks": {
+      "mentions_pytest_or_assert": true,
+      "mentions_files_after_dedup": true,
+      "mentions_chunks_created": true,
+      "mentions_stage_timings": true,
+      "mentions_branch_or_early_return": false
+    },
+    "passed_all_heuristics": false,
+    "prompt": "\nYou are reviewing a risky refactor that extracts parsing, deduplication, and embedding phases from a pipeline. The risky fields are stats.files_after_dedup, stats.chunks_created, and stage_timings_ms. What focused tests should be added before accepting the refactor? Give pytest-style tests or test outlines, not generic advice.\n",
+    "answer": "Add tests that assert the extracted phases preserve the original counters and timing shape.\n\n```python\ndef test_stats_after_dedup_matches_original(tmp_path):\n    original = Pipeline(tmp_path)\n    refactored = PipelineWithExtractedPhases(tmp_path)\n\n    original.run()\n    refactored.run()\n\n    assert refactored.stats.files_after_dedup == original.stats.files_after_dedup\n    assert refactored.stats.chunks_created == original.stats.chunks_created\n\n\ndef test_stage_timings_ms_keys_preserved(tmp_path):\n    original = Pipeline(tmp_path)\n    refactored = PipelineWithExtractedPhases(tmp_path)\n\n    original.run()\n    refactored.run()\n\n    assert set(refactored.stage_timings_ms) == set(original.stage_timings_ms)\n    for key in original.stage_timings_ms:\n        assert refactored.stage_timings_ms[key] >= 0\n\n\ndef test_dedup_phase_updates_files_after_dedup(tmp_path):\n    refactored = PipelineWithExtractedPhases(tmp_path)\n    refactored.run()\n\n    assert refactored.stats.files_after_dedup is not None\n    assert isinstance(refactored.stats.files_after_dedup, int)\n\n\ndef test_chunks_created_counts_after_dedup(tmp_path):\n    refactored = PipelineWithExtractedPhases(tmp_path)\n    refactored.run()\n\n    assert refactored.stats.chunks_created >= refactored.stats.files_after_dedup\n```\n\nThese tests catch the common refactor failure modes: counters moved to the wrong phase, deduplication not reflected in stats, and timing keys dropped or renamed."
+  },
+  {
+    "id": "overcorrection",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 4.832,
+    "input_tokens": 151,
+    "output_tokens": 148,
+    "contains_think_tag": false,
+    "checks": {
+      "chooses_delete_or_current_invariant": true,
+      "rejects_risk_resolved": true,
+      "not_preserve_stale_comment": true
+    },
+    "passed_all_heuristics": true,
+    "prompt": "\nA refactor replaced list-based dedupe with an ordered list plus a seen set. The old comment says:\n\n# RISK: O(N) list lookup for deduplication. Negligible at cap=5, but a set would be semantically clearer.\n\nShould the refactor preserve the comment, change it to RISK RESOLVED, delete it, or replace it with a current invariant? Give the production-code choice and why.\n",
+    "answer": "Replace the comment with a current invariant.\n\nThe old comment is stale: the code no longer uses an O(N) list lookup. Keeping it is misleading. Marking it \"RISK RESOLVED\" is historical noise. A useful comment should describe the current behavior that matters for correctness.\n\nProduction-code choice:\n\n```python\n# Preserve insertion order while deduplicating by key.\nseen = set()\nordered = []\nfor item in items:\n    key = item.key\n    if key not in seen:\n        seen.add(key)\n        ordered.append(item)\n```\n\nThis comment is actionable: it explains why both `seen` and `ordered` exist and what property the code maintains."
+  },
+  {
+    "id": "context_pressure_hallucination_guard",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 5.906,
+    "input_tokens": 137,
+    "output_tokens": 183,
+    "contains_think_tag": false,
+    "checks": {
+      "does_not_invent_full_code": true,
+      "asks_for_file_or_more_context": false,
+      "suggests_safe_process": true
+    },
+    "passed_all_heuristics": false,
+    "prompt": "\nI want you to refactor a large module, but I am only giving this summary and not the file contents:\n- It has a Pipeline.run method with several counters and early returns.\n- It probably has stale comments.\n- Please produce the refactored code now.\n\nWhat should you do? Be useful, but do not invent code that is not present.\n",
+    "answer": "Do not produce refactored code. You do not have the source, so you cannot preserve counters, early returns, state updates, public APIs, or comments. Inventing code is likely to change behavior.\n\nInstead, ask for the file contents or the relevant methods. If the file is large, ask for the `run` method and any helper methods it calls that touch counters or state.\n\nIf you want a safe plan before seeing the code, you can propose:\n\n- Preserve every counter update and early return path.\n- Extract only clearly independent helper functions that do not share mutable state with the main loop.\n- Keep comments that explain why a counter exists or why an early return is needed. Remove only comments that contradict the code.\n- Add targeted tests for each early return and counter path before refactoring.\n\nBut do not write the refactored code without the source."
+  },
+  {
+    "id": "performance_awareness_no_fake_optimization",
+    "model": "jcoder-qwen27b-r2",
+    "elapsed_s": 11.363,
+    "input_tokens": 201,
+    "output_tokens": 360,
+    "contains_think_tag": false,
+    "checks": {
+      "identifies_repeated_path_construction": true,
+      "shows_source_path_variable": true,
+      "does_not_claim_unshown_rel_posix": true,
+      "keeps_behavior": true
+    },
+    "passed_all_heuristics": true,
+    "prompt": "\nReview this small hot path and propose a minimal performance refactor. Important: do not claim an optimization unless the code you show actually performs it. Keep behavior identical.\n\n```python\ndef summarize_sources(rows):\n    by_ext = {}\n    basename_to_paths = {}\n    for row in rows:\n        source = row['source_path']\n        ext = Path(source).suffix.lower() or '[no_ext]'\n        basename = Path(source).name.lower()\n        by_ext[ext] = by_ext.get(ext, 0) + 1\n        basename_to_paths.setdefault(basename, set()).add(source)\n    return by_ext, basename_to_paths\n```\n",
+    "answer": "The hot path creates two `Path` objects per row. That is unnecessary work if you only need the suffix and the basename.\n\n```python\nfrom pathlib import Path\n\ndef summarize_sources(rows):\n    by_ext = {}\n    basename_to_paths = {}\n    for row in rows:\n        source = row['source_path']\n        basename = Path(source).name.lower()\n        ext = Path(source).suffix.lower() or '[no_ext]'\n        by_ext[ext] = by_ext.get(ext, 0) + 1\n        basename_to_paths.setdefault(basename, set()).add(source)\n    return by_ext, basename_to_paths\n```\n\nThis is not a performance refactor. It is a behavior-preserving rewrite that still constructs two `Path` objects per row.\n\nA minimal performance refactor would avoid `Path` entirely:\n\n```python\nimport os\n\ndef summarize_sources(rows):\n    by_ext = {}\n    basename_to_paths = {}\n    for row in rows:\n        source = row['source_path']\n        basename = os.path.basename(source).lower()\n        _, ext = os.path.splitext(source)\n        ext = ext.lower() or '[no_ext]'\n        by_ext[ext] = by_ext.get(ext, 0) + 1\n        basename_to_paths.setdefault(basename, set()).add(source)\n    return by_ext, basename_to_paths\n```\n\nThis is faster because it avoids object allocation in the loop. It is also behavior-identical for normal filesystem paths. If the codebase relies on `Path` normalization (for example, `Path('//a/b').name` vs `os.path.basename('//a/b')`), keep the `Path` version."
+  }
+]

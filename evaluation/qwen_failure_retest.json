@@ -1,0 +1,1650 @@
+[
+  {
+    "id": "codex_neutral_hard_004",
+    "category": "data_transform",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining normalize_records(records). Each input record is a dict with id, score, and tags fields. Return (clean_records, errors). Clean records must have id as a stripped lowercase string, score as float, and tags as a sorted list of unique lowercase strings. Skip invalid records and add a short error string for each skipped record.",
+    "expected_keywords": [
+      "normalize_records",
+      "strip",
+      "lower",
+      "float",
+      "tags",
+      "errors"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.2,
+      "has_imports": 0.0,
+      "is_runnable": 0.7,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "normalize_records",
+      "timeout_s": 5,
+      "test_code": "records = [\n    {'id': ' A1 ', 'score': '3.5', 'tags': ['Red', 'red', 'Blue']},\n    {'id': ' ', 'score': 2, 'tags': []},\n    {'id': 'B2', 'score': 'bad', 'tags': ['x']},\n    {'id': 99, 'score': 4, 'tags': ['One', 2, 'one']},\n]\nclean, errors = normalize_records(records)\nassert clean == [\n    {'id': 'a1', 'score': 3.5, 'tags': ['blue', 'red']},\n    {'id': '99', 'score': 4.0, 'tags': ['one']},\n]\nassert len(errors) == 2\nassert all(isinstance(e, str) and e for e in errors)\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_005",
+    "category": "architecture",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining an LRUCache class with __init__(capacity), get(key), put(key, value), and items() methods. get returns None for missing keys. Both get and put must update recency. items() returns key/value pairs from least-recently-used to most-recently-used.",
+    "expected_keywords": [
+      "LRUCache",
+      "capacity",
+      "get",
+      "put",
+      "items",
+      "OrderedDict"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.2,
+      "has_imports": 0.0,
+      "is_runnable": 0.7,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "LRUCache",
+      "timeout_s": 5,
+      "test_code": "c = LRUCache(2)\nassert c.get('x') is None\nc.put('a', 1)\nc.put('b', 2)\nassert c.get('a') == 1\nc.put('c', 3)\nassert c.get('b') is None\nassert c.items() == [('a', 1), ('c', 3)]\nc.put('a', 10)\nassert c.items() == [('c', 3), ('a', 10)]\ntry:\n    LRUCache(0)\nexcept ValueError:\n    pass\nelse:\n    raise AssertionError('capacity validation missing')\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_009",
+    "category": "tooling",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining parse_json_objects(text). It must scan arbitrary text and return every valid top-level JSON object it can decode, including objects inside markdown fences. Ignore malformed JSON and arrays.",
+    "expected_keywords": [
+      "parse_json_objects",
+      "json",
+      "JSONDecoder",
+      "decode",
+      "object",
+      "ignore"
+    ],
+    "expected_imports": [
+      "import json"
+    ],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.2,
+      "has_imports": 0.1,
+      "is_runnable": 0.6,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "parse_json_objects",
+      "timeout_s": 5,
+      "test_code": "text = 'before {\"a\": 1} middle ```json\\n{\"b\": {\"c\": 2}}\\n``` bad {nope} [1,2] {\"d\": 4} end'\nobjs = parse_json_objects(text)\nassert objs == [{'a': 1}, {'b': {'c': 2}}, {'d': 4}]\nassert parse_json_objects('nothing here') == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "codex_neutral_hard_013",
+    "category": "debugging",
+    "difficulty": "hard",
+    "question": "Return a single Python code block defining find_leak_candidates(samples, min_growth=3). samples is a list of dict snapshots with numeric counters over time. Return counter names whose values increase monotonically and whose final-first delta is at least min_growth. Ignore missing or nonnumeric values.",
+    "expected_keywords": [
+      "find_leak_candidates",
+      "monotonic",
+      "growth",
+      "numeric",
+      "missing",
+      "delta"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.2,
+      "has_imports": 0.0,
+      "is_runnable": 0.7,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "find_leak_candidates",
+      "timeout_s": 5,
+      "test_code": "samples = [\n    {'cache': 1, 'open_files': 3, 'noise': 5, 'label': 'a'},\n    {'cache': 2, 'open_files': 3, 'noise': 4, 'label': 'b'},\n    {'cache': 4, 'open_files': 4, 'noise': 6, 'label': 'c'},\n    {'cache': 7, 'open_files': 4, 'noise': 5, 'label': 'd'},\n]\nassert find_leak_candidates(samples, min_growth=3) == ['cache']\nassert find_leak_candidates(samples, min_growth=1) == ['cache', 'open_files']\nassert find_leak_candidates([], min_growth=1) == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "ac_001",
+    "category": "agentic_coding",
+    "difficulty": "intermediate",
+    "question": "Write a Python function that calls Ollama's chat API with tool use / function calling. Define two tools: 'read_file' (takes a file path, returns contents) and 'run_python' (takes code string, executes it). Send a user message, parse the tool_calls from the response, execute the appropriate tool, and send the result back for a final answer.",
+    "expected_keywords": [
+      "ollama",
+      "chat",
+      "tools",
+      "function",
+      "type",
+      "parameters",
+      "tool_calls",
+      "name",
+      "arguments"
+    ],
+    "expected_imports": [
+      "import ollama"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "ac_018",
+    "category": "agentic_coding",
+    "difficulty": "advanced",
+    "question": "Write a resource-limited agent execution framework. The agent gets a budget of: max 50 LLM calls, max 100 tool invocations, max 10 minutes wall clock time, and max 500MB memory. Implement a ResourceTracker class that decorates tool calls and LLM calls, tracks usage, and raises a BudgetExhausted exception when any limit is hit. Include a context manager interface and a usage summary report.",
+    "expected_keywords": [
+      "ResourceTracker",
+      "budget",
+      "BudgetExhausted",
+      "decorator",
+      "llm_calls",
+      "tool_calls",
+      "wall_time",
+      "memory",
+      "context_manager"
+    ],
+    "expected_imports": [
+      "import time",
+      "import psutil",
+      "from functools import wraps"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_005",
+    "category": "ai_frontier",
+    "difficulty": "expert",
+    "question": "Implement model merging using the DARE-TIES method to combine two fine-tuned LoRA adapters (one for code, one for math) into a single model. Write code that: (1) loads both adapters, (2) applies DARE sparsification with a drop rate of 0.3, (3) resolves sign conflicts using the TIES trim-elect-merge strategy, (4) creates the merged model with configurable weight ratios, and (5) saves the result. Use the mergekit library or implement the algorithm manually.",
+    "expected_keywords": [
+      "DARE",
+      "TIES",
+      "merge",
+      "sparsify",
+      "drop_rate",
+      "sign_conflict",
+      "trim",
+      "elect",
+      "weight_ratio",
+      "delta"
+    ],
+    "expected_imports": [
+      "from peft import PeftModel",
+      "import torch"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_007",
+    "category": "ai_frontier",
+    "difficulty": "advanced",
+    "question": "Implement RoPE (Rotary Position Embedding) scaling to extend a model's context window from 4K to 32K tokens using the YaRN (Yet another RoPE extensioN) method. Write code that modifies the model's rope_scaling config with type='yarn', factor=8.0, and the correct attention_factor. Load the model with the extended config, verify it handles a 16K token input without errors, and compare perplexity against the unmodified model on a long document.",
+    "expected_keywords": [
+      "rope_scaling",
+      "yarn",
+      "factor",
+      "attention_factor",
+      "original_max_position_embeddings",
+      "config",
+      "perplexity",
+      "long_context"
+    ],
+    "expected_imports": [
+      "from transformers import AutoModelForCausalLM, AutoConfig"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_008",
+    "category": "ai_frontier",
+    "difficulty": "intermediate",
+    "question": "Write a Python function that creates multimodal embeddings using a CLIP model. The function should accept either text or an image (or both), encode them into the shared embedding space, and compute cosine similarity between text and image embeddings. Demonstrate with an example that computes similarity between 3 text descriptions and 1 image to find the best matching description.",
+    "expected_keywords": [
+      "CLIPModel",
+      "CLIPProcessor",
+      "get_text_features",
+      "get_image_features",
+      "cosine_similarity",
+      "normalize",
+      "embeddings"
+    ],
+    "expected_imports": [
+      "from transformers import CLIPModel, CLIPProcessor",
+      "from PIL import Image"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "af_013",
+    "category": "ai_frontier",
+    "difficulty": "expert",
+    "question": "Write a self-play training data generation pipeline where a model plays both sides of a coding interview. Model-A generates a coding problem, Model-B solves it, Model-A evaluates the solution by running test cases, and the (problem, solution, evaluation) triple is scored. Solutions scoring > 0.8 become training data for the next iteration. Implement with two Ollama model instances and include the quality filter, deduplication via hash, and JSONL output. Run for 100 iterations.",
+    "expected_keywords": [
+      "self_play",
+      "generate_problem",
+      "solve",
+      "evaluate",
+      "test_cases",
+      "score",
+      "filter",
+      "dedup",
+      "hash",
+      "jsonl",
+      "iteration"
+    ],
+    "expected_imports": [
+      "import ollama",
+      "import hashlib",
+      "import json"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_005",
+    "category": "python_advanced",
+    "difficulty": "intermediate",
+    "question": "Write a set of regex patterns for extracting domain entities from text: part numbers (XX-XXXX-XXX where X is alphanumeric), PO numbers (PO-XXXXXXX or 4500 followed by 6 digits), serial numbers (S/N followed by 8-12 alphanumeric characters), dates (MM/DD/YYYY, YYYY-MM-DD, DD-Mon-YY formats), and dollar amounts ($X,XXX.XX). Use named capture groups. Write a function that applies all patterns and returns structured results.",
+    "expected_keywords": [
+      "regex",
+      "named_group",
+      "part_number",
+      "PO",
+      "serial",
+      "date",
+      "dollar",
+      "findall",
+      "compile"
+    ],
+    "expected_imports": [
+      "import re",
+      "from dataclasses import dataclass"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_010",
+    "category": "python_advanced",
+    "difficulty": "advanced",
+    "question": "Implement a regex-based text normalizer for the RAG pipeline using lookahead and lookbehind assertions. Write patterns to: (1) normalize whitespace (collapse multiple spaces/newlines but preserve paragraph breaks), (2) fix broken hyphenation at line breaks (re-join 'hel-\\nlo' to 'hello' but keep real hyphens like 'well-known'), (3) standardize bullet point markers (*, -, o, . to consistent format), (4) remove page headers/footers (text between horizontal rules or at top/bottom of pages).",
+    "expected_keywords": [
+      "lookahead",
+      "lookbehind",
+      "normalize",
+      "hyphenation",
+      "bullet",
+      "whitespace",
+      "re.sub",
+      "paragraph"
+    ],
+    "expected_imports": [
+      "import re"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_011",
+    "category": "python_advanced",
+    "difficulty": "intermediate",
+    "question": "Write a descriptor class for validated configuration properties. Create a ValidatedField descriptor that enforces type checking, range validation for numeric fields, and immutability after first set. Use it in a Config class to define fields like chunk_size: ValidatedField(int, min=200, max=5000) and embedding_dim: ValidatedField(int, choices=[256, 512, 768]).",
+    "expected_keywords": [
+      "descriptor",
+      "__get__",
+      "__set__",
+      "__set_name__",
+      "validate",
+      "immutable",
+      "range",
+      "choices"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_016",
+    "category": "python_advanced",
+    "difficulty": "expert",
+    "question": "Implement a type-safe event system for the RAG pipeline using Python generics and Protocol. Define Event[T] where T is the payload type. Create specific event types: ChunkCreated[ChunkPayload], EmbeddingComputed[EmbedPayload], QueryReceived[QueryPayload]. Implement a typed EventBus that: registers handlers with correct type constraints, dispatches events to matching handlers, supports async handlers, and prevents registration of handlers with wrong payload types (enforced at type-check time).",
+    "expected_keywords": [
+      "Event",
+      "Generic",
+      "Protocol",
+      "EventBus",
+      "handler",
+      "dispatch",
+      "TypeVar",
+      "payload"
+    ],
+    "expected_imports": [
+      "from typing import Generic, TypeVar, Protocol, Callable",
+      "import asyncio"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_017",
+    "category": "python_advanced",
+    "difficulty": "advanced",
+    "question": "Implement a rich-based progress display for the CorpusForge 9-stage pipeline. Create a multi-line display showing: overall progress, current stage name and progress, per-stage timing, estimated time remaining, throughput (files/sec or chunks/sec), and error count. Use rich.progress.Progress with custom columns and rich.live.Live for real-time updates. Support concurrent stage display.",
+    "expected_keywords": [
+      "rich",
+      "Progress",
+      "Live",
+      "column",
+      "stage",
+      "throughput",
+      "ETA",
+      "concurrent"
+    ],
+    "expected_imports": [
+      "from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn",
+      "from rich.live import Live"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_019",
+    "category": "python_advanced",
+    "difficulty": "advanced",
+    "question": "Implement a feature flag system for the RAG pipeline. Create a FeatureFlags class that loads flags from a YAML config with: flag name, enabled (bool), rollout_percentage (0-100), allowed_routes (list of query routes). Write a check_flag(name, context) method that evaluates the flag considering rollout percentage (using deterministic hashing of query_id for consistent assignment) and route restrictions.",
+    "expected_keywords": [
+      "feature_flag",
+      "rollout",
+      "percentage",
+      "hash",
+      "deterministic",
+      "enabled",
+      "route",
+      "context"
+    ],
+    "expected_imports": [
+      "import yaml",
+      "import hashlib"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_adv_020",
+    "category": "python_advanced",
+    "difficulty": "expert",
+    "question": "Implement a dependency injection container for the RAG pipeline. Create a Container class that registers service factories (singleton and transient), resolves dependencies by type annotation, handles circular dependency detection, supports constructor injection, and allows overriding registrations for testing. Use typing.get_type_hints() for introspection and support both sync and async factory functions.",
+    "expected_keywords": [
+      "dependency_injection",
+      "Container",
+      "register",
+      "resolve",
+      "singleton",
+      "transient",
+      "circular",
+      "type_hints"
+    ],
+    "expected_imports": [
+      "from typing import get_type_hints, Any, Callable",
+      "import inspect"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_async_002",
+    "category": "python_async",
+    "difficulty": "advanced",
+    "question": "Implement an async producer-consumer pipeline for document processing. The producer reads files from a directory and puts them into an asyncio.Queue. N consumer workers (configurable) pull from the queue, parse the documents, and put results into a results queue. A final aggregator collects results. Use asyncio.TaskGroup (Python 3.11+) for structured concurrency. Handle backpressure with a bounded queue.",
+    "expected_keywords": [
+      "asyncio",
+      "Queue",
+      "TaskGroup",
+      "producer",
+      "consumer",
+      "bounded",
+      "backpressure",
+      "structured"
+    ],
+    "expected_imports": [
+      "import asyncio",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_async_012",
+    "category": "python_async",
+    "difficulty": "advanced",
+    "question": "Implement an async streaming response generator for the FastAPI RAG endpoint. Use Server-Sent Events (SSE) format. Stream the LLM response token by token, inject a [SOURCES] event after the main response with citation data, handle client disconnection mid-stream, and support cancellation via a cancel token. Use async generators with yield.",
+    "expected_keywords": [
+      "SSE",
+      "async generator",
+      "yield",
+      "stream",
+      "SOURCES",
+      "disconnect",
+      "cancel",
+      "event"
+    ],
+    "expected_imports": [
+      "import asyncio",
+      "from fastapi import FastAPI",
+      "from fastapi.responses import StreamingResponse"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_async_013",
+    "category": "python_async",
+    "difficulty": "intermediate",
+    "question": "Write a function that wraps synchronous SQLite queries to run in an async context using asyncio.to_thread() (Python 3.9+). Create async versions of common operations: execute_query, fetch_all, fetch_one, and execute_many. Include proper connection handling (one connection per thread) and parameterized queries for safety.",
+    "expected_keywords": [
+      "asyncio.to_thread",
+      "sqlite3",
+      "async",
+      "parameterized",
+      "connection",
+      "thread",
+      "fetch"
+    ],
+    "expected_imports": [
+      "import asyncio",
+      "import sqlite3"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_async_015",
+    "category": "python_async",
+    "difficulty": "expert",
+    "question": "Implement a parallel document ingestion orchestrator that processes files across multiple stages concurrently. Use a pipeline pattern: Stage 1 (hash) -> Stage 2 (dedup check) -> Stage 3 (parse) -> Stage 4 (chunk) -> Stage 5 (embed). Each stage runs as an async task reading from its input queue and writing to its output queue. Support configurable parallelism per stage (e.g., 1 hasher, 1 dedup, 4 parsers, 2 chunkers, 1 embedder). Handle pipeline drain on shutdown.",
+    "expected_keywords": [
+      "pipeline",
+      "stage",
+      "queue",
+      "parallel",
+      "orchestrator",
+      "drain",
+      "shutdown",
+      "configurable"
+    ],
+    "expected_imports": [
+      "import asyncio",
+      "from dataclasses import dataclass"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_data_002",
+    "category": "python_data",
+    "difficulty": "advanced",
+    "question": "Implement a SQLite FTS5 full-text search wrapper. Create a table with FTS5 virtual table for text search, insert documents with metadata, perform ranked searches using BM25 with custom column weights, and return results with highlighted snippets using the snippet() function. Handle FTS5 query syntax escaping for user input.",
+    "expected_keywords": [
+      "FTS5",
+      "virtual table",
+      "BM25",
+      "rank",
+      "snippet",
+      "highlight",
+      "escape",
+      "CREATE VIRTUAL TABLE"
+    ],
+    "expected_imports": [
+      "import sqlite3"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_data_004",
+    "category": "python_data",
+    "difficulty": "advanced",
+    "question": "Implement a numpy float16 vector storage system. Write functions to: (1) save a batch of 768-dim embeddings to a .npy file in float16, (2) load them as memory-mapped arrays, (3) append new embeddings to an existing file (by loading, concatenating, and re-saving), (4) compute batch cosine similarity between a query vector and all stored vectors efficiently using numpy broadcasting. Handle endianness and dtype validation.",
+    "expected_keywords": [
+      "float16",
+      "npy",
+      "mmap_mode",
+      "concatenate",
+      "cosine_similarity",
+      "broadcast",
+      "endian",
+      "768"
+    ],
+    "expected_imports": [
+      "import numpy as np",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_data_012",
+    "category": "python_data",
+    "difficulty": "advanced",
+    "question": "Implement a configuration hot-reload mechanism. Watch a YAML config file for changes using file modification time. When a change is detected, re-validate with Pydantic, compute a diff of changed fields, apply only safe changes (can change reranker_top_k but not embedding_model), and log the applied changes. Reject unsafe changes with a warning. Thread-safe with a read-write lock.",
+    "expected_keywords": [
+      "hot_reload",
+      "mtime",
+      "diff",
+      "safe_changes",
+      "reject",
+      "lock",
+      "RWLock",
+      "validate"
+    ],
+    "expected_imports": [
+      "import yaml",
+      "import threading",
+      "import time",
+      "from pydantic import BaseModel"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_test_001",
+    "category": "python_testing",
+    "difficulty": "intermediate",
+    "question": "Write pytest fixtures for the RAG pipeline tests. Create fixtures for: (1) a temporary LanceDB database with sample data (5 chunks with embeddings), (2) a temporary SQLite database with entity test data, (3) a mock embedding model that returns deterministic embeddings, (4) a sample config loaded from a test YAML file. Use proper fixture scoping (session for DB, function for model).",
+    "expected_keywords": [
+      "pytest",
+      "fixture",
+      "tmp_path",
+      "lancedb",
+      "sqlite",
+      "mock",
+      "scope",
+      "session",
+      "function"
+    ],
+    "expected_imports": [
+      "import pytest",
+      "import numpy as np"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_test_002",
+    "category": "python_testing",
+    "difficulty": "advanced",
+    "question": "Write tests that mock the Ollama API for the enrichment stage. Use unittest.mock to patch httpx.Client.post, return realistic Ollama API responses for different scenarios: successful response, timeout, malformed JSON response, and server error (500). Verify that the enrichment function handles each case correctly: parses good responses, retries on timeout, logs and skips on bad JSON, and raises after max retries on server error.",
+    "expected_keywords": [
+      "mock",
+      "patch",
+      "httpx",
+      "ollama",
+      "timeout",
+      "malformed",
+      "retry",
+      "assert"
+    ],
+    "expected_imports": [
+      "from unittest.mock import patch, MagicMock",
+      "import pytest",
+      "import httpx"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_test_008",
+    "category": "python_testing",
+    "difficulty": "expert",
+    "question": "Implement an eval harness test suite that runs a golden question set through the RAG pipeline and asserts minimum quality thresholds. Write tests that: (1) assert faithfulness >= 0.8, (2) assert context precision >= 0.7, (3) assert no regressions vs. saved baseline (read from a JSON file), (4) generate a detailed failure report for any assertions that fail, (5) save current results as the new baseline if all pass. Use pytest fixtures for pipeline setup and result collection.",
+    "expected_keywords": [
+      "eval_harness",
+      "golden",
+      "threshold",
+      "faithfulness",
+      "precision",
+      "baseline",
+      "regression",
+      "report"
+    ],
+    "expected_imports": [
+      "import pytest",
+      "import json",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_test_014",
+    "category": "python_testing",
+    "difficulty": "intermediate",
+    "question": "Write a regression test that captures the output of the ingestion pipeline for a known set of 5 test documents and compares against a saved snapshot. Use pytest-snapshot or a manual approach: serialize the output (chunk count, chunk sizes, metadata fields) to JSON, compare against a golden file, and update the golden file when the test is run with --update-snapshots flag.",
+    "expected_keywords": [
+      "regression",
+      "snapshot",
+      "golden",
+      "compare",
+      "update",
+      "serialize",
+      "json",
+      "assert"
+    ],
+    "expected_imports": [
+      "import pytest",
+      "import json",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_test_015",
+    "category": "python_testing",
+    "difficulty": "advanced",
+    "question": "Implement a test performance benchmark suite that measures and asserts timing constraints. Write tests that: (1) embedding 100 chunks takes < 5 seconds on GPU, (2) LanceDB query returns in < 100ms, (3) full pipeline (query to answer) completes in < 10 seconds, (4) checkpoint/resume adds < 5% overhead. Use pytest-benchmark or manual timing with time.perf_counter(). Include warmup runs and statistical reporting (mean, std, p95).",
+    "expected_keywords": [
+      "benchmark",
+      "perf_counter",
+      "timing",
+      "warmup",
+      "mean",
+      "std",
+      "p95",
+      "assert_less_than"
+    ],
+    "expected_imports": [
+      "import pytest",
+      "import time",
+      "import statistics"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_torch_005",
+    "category": "python_torch",
+    "difficulty": "advanced",
+    "question": "Write a function that implements torch.compile() for a model with regional compilation. Compile only the compute-intensive forward pass method (not the entire model), use the 'reduce-overhead' mode for inference, and include a warmup phase that runs 3 dummy inputs through the compiled model to trigger compilation. Benchmark compiled vs. non-compiled inference speed.",
+    "expected_keywords": [
+      "torch.compile",
+      "reduce-overhead",
+      "regional",
+      "warmup",
+      "benchmark",
+      "compiled",
+      "forward"
+    ],
+    "expected_imports": [
+      "import torch",
+      "import time"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_torch_010",
+    "category": "python_torch",
+    "difficulty": "expert",
+    "question": "Implement FlexAttention (torch 2.7+) for a custom attention pattern. Create a score_mod function that implements sliding window attention with a window size of 512 tokens, apply it using torch.nn.functional.flex_attention, and benchmark it against standard scaled dot-product attention. Include the block_mask for the sliding window pattern.",
+    "expected_keywords": [
+      "flex_attention",
+      "score_mod",
+      "sliding_window",
+      "block_mask",
+      "sdpa",
+      "benchmark",
+      "create_block_mask"
+    ],
+    "expected_imports": [
+      "import torch",
+      "from torch.nn.attention.flex_attention import flex_attention, create_block_mask"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_torch_013",
+    "category": "python_torch",
+    "difficulty": "intermediate",
+    "question": "Write a function that properly handles the torch CUDA install order for a fresh environment. Generate a pip install command that installs torch with CUDA 12.8 support from the correct index URL, ensures numpy<2.0 is pinned, and verifies after install that torch.cuda.is_available() returns True. Output the full requirements.txt snippet.",
+    "expected_keywords": [
+      "pip install",
+      "torch",
+      "cu128",
+      "index-url",
+      "numpy<2.0",
+      "cuda.is_available",
+      "requirements"
+    ],
+    "expected_imports": [
+      "import torch",
+      "import subprocess"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_arch_004",
+    "category": "rag_architecture",
+    "difficulty": "intermediate",
+    "question": "Design a tri-store architecture class that provides a unified query interface over three data stores: LanceDB (vector+BM25), SQLite (structured entities), and a relationship graph (adjacency list in SQLite). The class should route queries to the appropriate store(s) based on query type and merge results into a common response format.",
+    "expected_keywords": [
+      "tri_store",
+      "LanceDB",
+      "SQLite",
+      "unified",
+      "route",
+      "merge",
+      "interface",
+      "response"
+    ],
+    "expected_imports": [
+      "import lancedb",
+      "import sqlite3",
+      "from dataclasses import dataclass"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_arch_010",
+    "category": "rag_architecture",
+    "difficulty": "intermediate",
+    "question": "Design a logging architecture for the RAG pipeline using structlog. Create a configured logger that outputs structured JSON logs with: timestamp, log_level, component_name (router/retriever/embedder/generator), query_id (for tracing a request through all components), latency_ms, and any relevant context fields. Include a request-scoped context manager that injects query_id into all log calls within a request.",
+    "expected_keywords": [
+      "structlog",
+      "JSON",
+      "query_id",
+      "component",
+      "latency",
+      "context",
+      "bind",
+      "configure"
+    ],
+    "expected_imports": [
+      "import structlog",
+      "import uuid",
+      "import time"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_arch_014",
+    "category": "rag_architecture",
+    "difficulty": "expert",
+    "question": "Implement a versioned RAG pipeline that supports A/B testing different configurations. Create a PipelineVersion class that captures: embedding model, chunk size, retrieval method, reranker settings, and LLM model. Implement a router that sends a configurable percentage of queries to each version, tracks per-version metrics, and supports promoting a version to 100% traffic. Use thread-safe counters.",
+    "expected_keywords": [
+      "versioned",
+      "A/B",
+      "PipelineVersion",
+      "percentage",
+      "router",
+      "metrics",
+      "promote",
+      "thread_safe"
+    ],
+    "expected_imports": [
+      "from dataclasses import dataclass",
+      "import threading",
+      "from collections import defaultdict"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_arch_015",
+    "category": "rag_architecture",
+    "difficulty": "advanced",
+    "question": "Implement a uvicorn-based RAG server with graceful shutdown. Create the FastAPI app with startup and shutdown event handlers that: on startup, load the embedding model to GPU, connect to LanceDB and SQLite, verify health; on shutdown, flush caches, close database connections, free GPU memory. Handle SIGTERM/SIGINT for graceful shutdown with a 30-second timeout.",
+    "expected_keywords": [
+      "uvicorn",
+      "FastAPI",
+      "startup",
+      "shutdown",
+      "graceful",
+      "SIGTERM",
+      "lifespan",
+      "GPU",
+      "cleanup"
+    ],
+    "expected_imports": [
+      "from fastapi import FastAPI",
+      "import uvicorn",
+      "import signal",
+      "from contextlib import asynccontextmanager"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_chunk_004",
+    "category": "rag_chunking",
+    "difficulty": "expert",
+    "question": "Implement a code-aware chunker using tree-sitter. Parse Python source code into an AST, extract function and class definitions as individual chunks, preserve docstrings with their parent functions, and handle nested classes. If a function exceeds the max chunk size (1200 chars), split it at logical boundaries (between method definitions within a class). Include the import block as context prepended to each code chunk.",
+    "expected_keywords": [
+      "tree_sitter",
+      "AST",
+      "function_definition",
+      "class_definition",
+      "docstring",
+      "imports",
+      "parse"
+    ],
+    "expected_imports": [
+      "import tree_sitter_python as tspython",
+      "from tree_sitter import Language, Parser"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_chunk_011",
+    "category": "rag_chunking",
+    "difficulty": "advanced",
+    "question": "Implement a chunk metadata extractor that analyzes each chunk and populates metadata fields: detected_language (using character set heuristics), has_table (boolean), has_code (boolean), word_count, estimated_tokens, heading (extracted from first line if it looks like a heading), and content_density (ratio of alphanumeric characters to total characters).",
+    "expected_keywords": [
+      "metadata",
+      "language",
+      "has_table",
+      "has_code",
+      "word_count",
+      "tokens",
+      "heading",
+      "density"
+    ],
+    "expected_imports": [
+      "import re"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_emb_012",
+    "category": "rag_embedding",
+    "difficulty": "intermediate",
+    "question": "Write a function to validate embedding quality by computing the average pairwise cosine similarity within a batch of embeddings. If the average is above 0.95 (near-identical embeddings, suggesting a degenerate model) or below 0.1 (near-random, suggesting a broken model), raise a ValueError with diagnostics.",
+    "expected_keywords": [
+      "validate",
+      "pairwise",
+      "cosine_similarity",
+      "degenerate",
+      "average",
+      "threshold",
+      "diagnostics"
+    ],
+    "expected_imports": [
+      "import numpy as np"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_eval_005",
+    "category": "rag_evaluation",
+    "difficulty": "expert",
+    "question": "Build a complete eval harness that runs a golden question set through a RAG pipeline and computes: faithfulness, context precision, context recall, answer relevancy, and answer correctness. Output results as a pandas DataFrame with per-question scores and summary statistics. Support A/B comparison mode where two pipeline configurations are evaluated side-by-side.",
+    "expected_keywords": [
+      "eval_harness",
+      "faithfulness",
+      "context_precision",
+      "context_recall",
+      "answer_relevancy",
+      "DataFrame",
+      "A/B",
+      "comparison"
+    ],
+    "expected_imports": [
+      "import pandas as pd",
+      "import numpy as np",
+      "from dataclasses import dataclass"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_001",
+    "category": "rag_ingestion",
+    "difficulty": "intermediate",
+    "question": "Implement a 4-stage PDF parsing escalation function. Try parsers in order: (1) pdfplumber for structured text, (2) docling for complex layouts, (3) pypdf as fallback, (4) Tesseract OCR for scanned pages. At each stage, check if extracted text meets a minimum quality threshold (>50 chars per page average). Return the text and which parser succeeded.",
+    "expected_keywords": [
+      "pdfplumber",
+      "docling",
+      "pypdf",
+      "tesseract",
+      "escalation",
+      "threshold",
+      "fallback",
+      "quality"
+    ],
+    "expected_imports": [
+      "import pdfplumber",
+      "from pypdf import PdfReader"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_005",
+    "category": "rag_ingestion",
+    "difficulty": "advanced",
+    "question": "Implement a skip/defer rules engine for the ingestion pipeline. Given a file path, check it against a YAML-defined rules file with 60+ format entries. Each rule has: extension, action (PARSE, SKIP, DEFER), parser_name, max_file_size_mb, and reason. Return the action to take, the assigned parser, and log the decision with structlog.",
+    "expected_keywords": [
+      "skip",
+      "defer",
+      "rules",
+      "yaml",
+      "extension",
+      "action",
+      "PARSE",
+      "SKIP",
+      "DEFER",
+      "structlog"
+    ],
+    "expected_imports": [
+      "import yaml",
+      "import structlog",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_006",
+    "category": "rag_ingestion",
+    "difficulty": "intermediate",
+    "question": "Write a DOCX parser that extracts text from a .docx file preserving paragraph structure, headings (with their levels), tables (as markdown), and list items (with proper indentation). Handle the case where the file is password-protected by raising a clear error.",
+    "expected_keywords": [
+      "docx",
+      "python-docx",
+      "paragraph",
+      "heading",
+      "table",
+      "list",
+      "markdown",
+      "protected"
+    ],
+    "expected_imports": [
+      "from docx import Document",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_009",
+    "category": "rag_ingestion",
+    "difficulty": "advanced",
+    "question": "Implement a Tesseract OCR wrapper for scanned PDF pages. Convert each PDF page to an image using pdf2image, run Tesseract OCR with optimized settings (--oem 3 --psm 6), post-process the OCR text (fix common OCR errors like 'rn' -> 'm', 'l' -> '1' in numeric contexts), and return cleaned text with page numbers and OCR confidence scores.",
+    "expected_keywords": [
+      "tesseract",
+      "OCR",
+      "pdf2image",
+      "convert_from_path",
+      "oem",
+      "psm",
+      "confidence",
+      "post_process"
+    ],
+    "expected_imports": [
+      "import pytesseract",
+      "from pdf2image import convert_from_path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_015",
+    "category": "rag_ingestion",
+    "difficulty": "expert",
+    "question": "Implement a GLiNER zero-shot NER extraction stage for the ingestion pipeline. Load the GLiNER model (205M params), define entity labels relevant to the domain (part_number, serial_number, person_name, organization, location, date, cost_value), run NER on each chunk, and store extracted entities as structured metadata alongside each chunk. Handle GPU memory limits by processing in batches.",
+    "expected_keywords": [
+      "GLiNER",
+      "NER",
+      "zero_shot",
+      "entity",
+      "labels",
+      "batch",
+      "metadata",
+      "predict_entities"
+    ],
+    "expected_imports": [
+      "from gliner import GLiNER"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_018",
+    "category": "rag_ingestion",
+    "difficulty": "intermediate",
+    "question": "Write a progress tracking function for the ingestion pipeline using tqdm and rich. Display a progress bar showing: files processed / total files, current file name, current stage (hash/parse/chunk/embed), elapsed time, and estimated time remaining. Update the display in a thread-safe manner for use with ThreadPoolExecutor.",
+    "expected_keywords": [
+      "tqdm",
+      "rich",
+      "progress",
+      "stage",
+      "elapsed",
+      "ETA",
+      "thread_safe",
+      "lock"
+    ],
+    "expected_imports": [
+      "from tqdm import tqdm",
+      "from rich.progress import Progress",
+      "import threading"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ing_019",
+    "category": "rag_ingestion",
+    "difficulty": "expert",
+    "question": "Implement the enrichment stage (Stage 6) using phi4:14b via Ollama. For each chunk, send a prompt asking the model to extract: key topics, entity mentions, temporal references, and a one-sentence summary. Use httpx for the Ollama API call, implement retry logic with exponential backoff for Ollama timeouts, batch requests to avoid overwhelming the model, and parse the structured JSON response.",
+    "expected_keywords": [
+      "ollama",
+      "phi4",
+      "enrich",
+      "httpx",
+      "retry",
+      "backoff",
+      "batch",
+      "summary",
+      "topics"
+    ],
+    "expected_imports": [
+      "import httpx",
+      "import json",
+      "import time"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ret_015",
+    "category": "rag_retrieval",
+    "difficulty": "intermediate",
+    "question": "Write a function that implements maximal marginal relevance (MMR) selection from a set of retrieved chunks. Given a query embedding and chunk embeddings, iteratively select chunks that are both relevant to the query and diverse from already-selected chunks, using a lambda parameter to control the relevance-diversity tradeoff.",
+    "expected_keywords": [
+      "mmr",
+      "marginal_relevance",
+      "lambda",
+      "diversity",
+      "cosine_similarity",
+      "iterative",
+      "selected"
+    ],
+    "expected_imports": [
+      "import numpy as np",
+      "from sklearn.metrics.pairwise import cosine_similarity"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ret_027",
+    "category": "rag_retrieval",
+    "difficulty": "advanced",
+    "question": "Implement a retrieval-aware prompt template system. Create a class that manages multiple prompt templates (one per query route: ENTITY, SEMANTIC, AGGREGATE, TABULAR, CROSS_SUBSTRATE), selects the appropriate template based on the route, injects retrieved context and query, and returns the formatted messages list. Templates should be loaded from YAML files.",
+    "expected_keywords": [
+      "prompt_template",
+      "route",
+      "ENTITY",
+      "SEMANTIC",
+      "yaml",
+      "format",
+      "messages",
+      "template"
+    ],
+    "expected_imports": [
+      "import yaml",
+      "from pathlib import Path"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_004",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write a GRPO (Group Relative Policy Optimization) training script using TRL. Configure it for a coding task where the reward function scores generated code by running test cases. The reward function should return 1.0 for passing tests, 0.5 for syntactically valid but wrong output, and 0.0 for errors. Use group_size=4 and include gradient accumulation.",
+    "expected_keywords": [
+      "GRPOTrainer",
+      "GRPOConfig",
+      "reward_function",
+      "group_size",
+      "gradient_accumulation_steps",
+      "completions",
+      "exec",
+      "syntax"
+    ],
+    "expected_imports": [
+      "from trl import GRPOTrainer, GRPOConfig"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_007",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write code that merges a trained LoRA adapter back into the base model weights, converts the merged model to GGUF format for Ollama deployment, and creates an Ollama Modelfile. Handle the full pipeline: load base + adapter, merge_and_unload, save in float16, then use llama.cpp's convert script to produce a Q4_K_M GGUF.",
+    "expected_keywords": [
+      "merge_and_unload",
+      "save_pretrained",
+      "PeftModel",
+      "convert",
+      "gguf",
+      "Q4_K_M",
+      "quantize",
+      "Modelfile",
+      "ollama"
+    ],
+    "expected_imports": [
+      "from peft import PeftModel",
+      "from transformers import AutoModelForCausalLM, AutoTokenizer"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_009",
+    "category": "rl_training",
+    "difficulty": "expert",
+    "question": "Implement an eval-driven training loop that alternates between SFT training epochs and evaluation on a held-out benchmark. After each epoch, run the model against 50 coding questions, compute pass@1 accuracy, and implement early stopping if accuracy drops for 2 consecutive evals (catastrophic forgetting detection). Save checkpoints only when accuracy improves.",
+    "expected_keywords": [
+      "eval_loop",
+      "pass_at_1",
+      "early_stopping",
+      "best_accuracy",
+      "patience",
+      "save_pretrained",
+      "catastrophic_forgetting",
+      "generate",
+      "checkpoint"
+    ],
+    "expected_imports": [
+      "from transformers import Trainer, TrainingArguments",
+      "from peft import PeftModel"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_010",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Write an FSDP (Fully Sharded Data Parallel) configuration for training a 7B model across two RTX 3090 GPUs. Create the accelerate config YAML that sets FSDP sharding strategy to FULL_SHARD, enables CPU offloading for optimizer states, uses mixed precision bf16, and sets auto_wrap_policy to transformer_based_wrap. Then write the launch command.",
+    "expected_keywords": [
+      "fsdp",
+      "FULL_SHARD",
+      "cpu_offload",
+      "auto_wrap_policy",
+      "transformer_based_wrap",
+      "mixed_precision",
+      "bf16",
+      "accelerate",
+      "num_processes"
+    ],
+    "expected_imports": [
+      "from accelerate import Accelerator"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_012",
+    "category": "rl_training",
+    "difficulty": "advanced",
+    "question": "Implement knowledge distillation from a teacher model (GPT-4o via API) to a student model (local Qwen-2.5-7B with LoRA). Write a pipeline that: sends coding questions to the teacher API, collects high-quality responses, filters by test-case validation, formats as instruction-response JSONL, and kicks off SFT training on the student. Include rate limiting for the API calls.",
+    "expected_keywords": [
+      "distillation",
+      "teacher",
+      "student",
+      "openai",
+      "ChatCompletion",
+      "rate_limit",
+      "sleep",
+      "SFTTrainer",
+      "jsonl",
+      "validation"
+    ],
+    "expected_imports": [
+      "from openai import OpenAI",
+      "from trl import SFTTrainer"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rl_013",
+    "category": "rl_training",
+    "difficulty": "expert",
+    "question": "Write an Axolotl YAML configuration for fine-tuning Llama-3-8B on a coding instruction dataset. Configure QLoRA with r=32, FSDP across 2 GPUs, flash attention 2, gradient checkpointing, sample packing enabled, sequence length 4096, cosine learning rate schedule with warmup ratio 0.03, and DeepSpeed ZeRO stage 2. Include the dataset configuration for a local JSONL file with ShareGPT conversation format.",
+    "expected_keywords": [
+      "axolotl",
+      "qlora",
+      "flash_attention",
+      "sample_packing",
+      "fsdp",
+      "deepspeed",
+      "zero2",
+      "cosine",
+      "warmup_ratio",
+      "sharegpt",
+      "sequence_len"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "py_data_006",
+    "category": "python_data",
+    "difficulty": "expert",
+    "question": "Implement a pyarrow-based parquet reader/writer for chunk data. Write a function that converts a list of chunk dicts (with nested metadata fields) into a pyarrow Table with a defined schema, writes it to a Parquet file with snappy compression, and reads it back with predicate pushdown filtering (e.g., doc_type='technical' AND word_count > 100). Handle the vector column as a fixed-size list of float16.",
+    "expected_keywords": [
+      "pyarrow",
+      "parquet",
+      "schema",
+      "snappy",
+      "predicate_pushdown",
+      "filter",
+      "fixed_size_list",
+      "float16"
+    ],
+    "expected_imports": [
+      "import pyarrow as pa",
+      "import pyarrow.parquet as pq"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ret_022",
+    "category": "rag_retrieval",
+    "difficulty": "expert",
+    "question": "Implement an adaptive retrieval strategy that adjusts the number of retrieved chunks based on query complexity. Short factoid queries get k=5 chunks, multi-part questions get k=15 with sub-query decomposition, and open-ended analysis queries get k=25 with MMR diversity. Classify complexity using query length, question word count, and conjunction detection.",
+    "expected_keywords": [
+      "adaptive",
+      "complexity",
+      "factoid",
+      "multi_part",
+      "open_ended",
+      "k_value",
+      "mmr",
+      "decompose"
+    ],
+    "expected_imports": [
+      "import re"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "rag_ret_025",
+    "category": "rag_retrieval",
+    "difficulty": "expert",
+    "question": "Implement a retrieval pipeline with automatic fallback: try LanceDB hybrid search first, if results are poor (top score < 0.4), fall back to pure BM25 with expanded query terms, if still poor, fall back to SQLite FTS5 search across structured tables. Log each fallback step with structlog. Return results with provenance metadata showing which retrieval method produced each result.",
+    "expected_keywords": [
+      "fallback",
+      "hybrid",
+      "bm25",
+      "fts5",
+      "provenance",
+      "structlog",
+      "threshold",
+      "cascade"
+    ],
+    "expected_imports": [
+      "import structlog",
+      "import lancedb",
+      "import sqlite3"
+    ],
+    "scoring": {
+      "has_code": 0.3,
+      "has_correct_api": 0.3,
+      "has_imports": 0.1,
+      "is_runnable": 0.2,
+      "cites_source": 0.1
+    }
+  },
+  {
+    "id": "wp_distill_001",
+    "category": "ai_ml_knowledge",
+    "difficulty": "expert",
+    "question": "Return a single Python code block defining prepare_distillation_dataset(questions, teacher_answers, student_answers, scores). It takes parallel lists and returns a list of training dicts. Each dict has: 'instruction' (the question), 'chosen' (teacher answer if teacher scored higher), 'rejected' (student answer if scored lower), 'score_delta' (teacher - student score). Filter out pairs where score_delta < 0.1 (student already good enough). Sort by score_delta descending (biggest gaps first). This is DPO-style preference data for distillation.",
+    "expected_keywords": [
+      "distillation",
+      "chosen",
+      "rejected",
+      "instruction",
+      "delta",
+      "filter",
+      "sort",
+      "DPO"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.3,
+      "has_imports": 0.0,
+      "is_runnable": 0.6,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "prepare_distillation_dataset",
+      "timeout_s": 5,
+      "test_code": "qs = ['q1', 'q2', 'q3', 'q4']\nta = ['t1', 't2', 't3', 't4']\nsa = ['s1', 's2', 's3', 's4']\nsc_t = [0.9, 0.8, 0.7, 0.5]\nsc_s = [0.3, 0.75, 0.6, 0.4]\nresult = prepare_distillation_dataset(qs, ta, sa, list(zip(sc_t, sc_s)))\nassert len(result) == 2\nassert result[0]['score_delta'] > result[1]['score_delta']\nassert result[0]['instruction'] == 'q1'\nassert result[0]['chosen'] == 't1'\nassert result[0]['rejected'] == 's1'\nassert abs(result[0]['score_delta'] - 0.6) < 1e-5\nassert all(r['score_delta'] >= 0.1 for r in result)\nassert prepare_distillation_dataset([], [], [], []) == []\nprint('PASS')"
+    }
+  },
+  {
+    "id": "wp_rl_001",
+    "category": "ai_ml_knowledge",
+    "difficulty": "expert",
+    "question": "Return a single Python code block defining a simple REINFORCE policy gradient implementation: class PolicyGradientAgent with __init__(self, state_dim, action_dim, lr=0.01), select_action(self, state) returning action index, and update(self, rewards, log_probs) applying REINFORCE with baseline (mean reward). Use torch.nn with a 2-layer MLP (hidden_dim=64). Do NOT import torch — assume it's already imported.",
+    "expected_keywords": [
+      "PolicyGradientAgent",
+      "REINFORCE",
+      "log_prob",
+      "reward",
+      "baseline",
+      "gradient",
+      "policy",
+      "Linear"
+    ],
+    "expected_imports": [],
+    "scoring": {
+      "has_code": 0.1,
+      "has_correct_api": 0.3,
+      "has_imports": 0.0,
+      "is_runnable": 0.6,
+      "cites_source": 0.0
+    },
+    "execution_tests": {
+      "type": "python_unit_tests",
+      "entrypoint": "PolicyGradientAgent",
+      "timeout_s": 10,
+      "test_code": "import torch\nagent = PolicyGradientAgent(4, 2)\nstate = torch.randn(4)\naction = agent.select_action(state)\nassert isinstance(action, int)\nassert 0 <= action < 2\nlog_probs = [torch.tensor(-0.5, requires_grad=True), torch.tensor(-0.3, requires_grad=True)]\nrewards = [1.0, 2.0]\nagent.update(rewards, log_probs)\nagent2 = PolicyGradientAgent(10, 5, lr=0.001)\na2 = agent2.select_action(torch.randn(10))\nassert 0 <= a2 < 5\nprint('PASS')"
+    }
+  }
+]

@@ -45,9 +45,16 @@ class KnowledgeOpsMixin:
                 return ToolResult(True, "No relevant memories found.")
             lines = []
             for i, r in enumerate(results, 1):
+                # When it was learned, and whether a newer memory of the same
+                # task exists: two memories that disagree are otherwise
+                # indistinguishable to the model.
+                learned = str(r.get("learned") or "").strip()
+                when = f", learned {learned}" if learned else ""
+                stale = (" [OLDER: a newer memory of the same task exists]"
+                         if r.get("superseded") else "")
                 lines.append(
                     f"[{i}] (score={r.get('score', 0):.3f}, "
-                    f"confidence={r.get('confidence', 0):.2f}) "
+                    f"confidence={r.get('confidence', 0):.2f}{when}){stale} "
                     f"{r.get('content', '')[:500]}"
                 )
                 if r.get("source_task"):
@@ -55,6 +62,19 @@ class KnowledgeOpsMixin:
             return ToolResult(True, "\n".join(lines))
         except Exception as e:
             return ToolResult(False, "", f"Memory search failed: {e}")
+
+    def _lesson_evidence(self, lesson_id: str) -> Any:
+        """A playbook lesson with the runs it was learned from (WikiTrace:
+        the agent checks the evidence before relying on a rule)."""
+        from agent.tools import ToolResult
+
+        store = getattr(self, "_playbook", None)
+        if store is None:
+            return ToolResult(False, "", "The playbook is not enabled.")
+        try:
+            return ToolResult(True, store.evidence_text(lesson_id))
+        except Exception as e:
+            return ToolResult(False, "", f"Lesson lookup failed: {e}")
 
     def _memory_store(self, content: str, tags: Optional[List[str]] = None) -> Any:
         from agent.tools import ToolResult

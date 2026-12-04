@@ -31,6 +31,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.recency import (
+    DEFAULT_FLOOR,
+    DEFAULT_HALF_LIFE_DAYS,
+    DEFAULT_STRENGTH,
+    parse_timestamp,
+    rerank_by_recency,
+)
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
@@ -151,6 +158,9 @@ CREATE TABLE IF NOT EXISTS weekly_snapshots (
 """
 
 
+_DECISIONS = ("accepted", "rejected", "error")
+
+
 # ---------------------------------------------------------------------------
 # Source Value Tracker
 # ---------------------------------------------------------------------------
@@ -187,8 +197,18 @@ class SourceValueTracker:
         improvement: float = 0.0,
     ) -> None:
         """Record an evolution outcome attributed to a source."""
+        if decision not in _DECISIONS:
+            log.warning("Ignoring source outcome with unknown decision %r", decision)
+            return
         conn = self._conn
         now = time.time()
+        # The UPDATEs below match no row for an unregistered id; the outcome
+        # used to vanish without a trace.
+        conn.execute(
+            "INSERT OR IGNORE INTO source_values "
+            "(source_id, source_type, name, last_used) VALUES (?, 'unknown', ?, ?)",
+            (source_id, source_id, now),
+        )
 
         if decision == "accepted":
             conn.execute(
@@ -303,13 +323,23 @@ class StrategyTracker:
         improvement: float = 0.0,
     ) -> None:
         """Record a strategy outcome."""
+        if decision not in _DECISIONS:
+            log.warning("Ignoring strategy outcome with unknown decision %r", decision)
+            return
         conn = self._conn
         now = time.time()
+        conn.execute(
+            "INSERT OR IGNORE INTO strategy_records "
+            "(strategy_id, name, last_used) VALUES (?, ?, ?)",
+            (strategy_id, strategy_id, now),
+        )
 
         if decision == "accepted":
-            # Update running average improvement
+            # Update running average improvement.  Improvement is only
+            # recorded on acceptance, so the mean is over accepted attempts
+            # (total_attempts would also count rejections and errors).
             row = conn.execute(
-                "SELECT total_attempts, avg_improvement FROM strategy_records "
+                "SELECT accepted, avg_improvement FROM strategy_records "
                 "WHERE strategy_id = ?", (strategy_id,),
             ).fetchone()
             if row:
@@ -402,6 +432,8 @@ class AutoPrioritizer:
     - Sources with acceptance rate < 0.2 get deprioritized (priority 0.3-0.5)
     - Strategies with acceptance rate > 0.4 get boosted (weight 1.5-3.0)
     - Strategies with acceptance rate < 0.1 get penalized (weight 0.3-0.5)
+    - Anything in between goes back to normal (1.0): a boost or penalty
+      earned on old outcomes is not kept once the rate no longer earns it
     """
 
     AMPLIFY_THRESHOLD = 0.5
@@ -439,6 +471,8 @@ class AutoPrioritizer:
                 new_priority = max(0.3, rate + 0.1)
                 self._sources.set_priority(src.source_id, new_priority)
                 cycle.sources_deprioritized.append(src.source_id)
+            elif src.priority != 1.0:
+                self._sources.set_priority(src.source_id, 1.0)
 
         # Adjust strategy weights
         strategies = self._strategies.get_strategies()
@@ -456,6 +490,8 @@ class AutoPrioritizer:
                 new_weight = max(0.3, rate + 0.2)
                 self._strategies.set_weight(strat.strategy_id, new_weight)
                 cycle.strategies_penalized.append(strat.strategy_id)
+            elif strat.weight != 1.0:
+                self._strategies.set_weight(strat.strategy_id, 1.0)
 
         return cycle
 
@@ -476,7 +512,15 @@ class RecursiveMetaLearner:
         db_dir: str | Path = "_meta_learning",
         source_tracker: Optional[SourceValueTracker] = None,
         strategy_tracker: Optional[StrategyTracker] = None,
+        recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = DEFAULT_STRENGTH,
+        recency_floor: float = DEFAULT_FLOOR,
     ):
+        # Rankings lean towards sources/strategies used recently
+        # (core.recency.blend on last_used; strength 0 = tracker order).
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
         self._db_dir = Path(db_dir)
         self._db_dir.mkdir(parents=True, exist_ok=True)
 
@@ -489,6 +533,99 @@ class RecursiveMetaLearner:
         self._prioritizer = AutoPrioritizer(self._sources, self._strategies)
         self._cycles: List[MetaLearningCycle] = []
         self._snapshots: List[WeeklySnapshot] = []
+        self._load_history()
+
+    # The meta_cycles and weekly_snapshots tables live in the source
+    # tracker's database (both trackers create the full schema).
+
+    def _history_conn(self):
+        return getattr(self._sources, "_conn", None)
+
+    def _load_history(self) -> None:
+        """Reload cycles and weekly snapshots written by earlier runs.
+
+        trend() compares weeks, and this learner runs about once a week, so
+        without this every process starts with no history at all.
+        """
+        conn = self._history_conn()
+        if conn is None:
+            return
+        try:
+            for r in conn.execute(
+                "SELECT week_num, timestamp, total_evolutions, accepted, "
+                "acceptance_rate, top_sources_json, top_strategies_json "
+                "FROM weekly_snapshots ORDER BY week_num"
+            ).fetchall():
+                self._snapshots.append(WeeklySnapshot(
+                    week_num=r[0], timestamp=r[1], total_evolutions=r[2],
+                    accepted=r[3], acceptance_rate=r[4],
+                    top_sources=json.loads(r[5] or "[]"),
+                    top_strategies=json.loads(r[6] or "[]"),
+                ))
+            for r in conn.execute(
+                "SELECT cycle_id, timestamp, sources_evaluated, "
+                "strategies_evaluated, amplified_json, deprioritized_json, "
+                "boosted_json, penalized_json, acceptance_rate_before, "
+                "acceptance_rate_after FROM meta_cycles ORDER BY timestamp"
+            ).fetchall():
+                self._cycles.append(MetaLearningCycle(
+                    cycle_id=r[0], timestamp=r[1], sources_evaluated=r[2],
+                    strategies_evaluated=r[3],
+                    sources_amplified=json.loads(r[4] or "[]"),
+                    sources_deprioritized=json.loads(r[5] or "[]"),
+                    strategies_boosted=json.loads(r[6] or "[]"),
+                    strategies_penalized=json.loads(r[7] or "[]"),
+                    acceptance_rate_before=r[8], acceptance_rate_after=r[9],
+                ))
+        except Exception as exc:
+            log.warning("Could not reload meta-learning history: %s", exc)
+
+    def _persist_cycle(self, cycle: MetaLearningCycle) -> None:
+        conn = self._history_conn()
+        if conn is None:
+            return
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta_cycles "
+                "(cycle_id, timestamp, sources_evaluated, "
+                "strategies_evaluated, amplified_json, deprioritized_json, "
+                "boosted_json, penalized_json, acceptance_rate_before, "
+                "acceptance_rate_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    cycle.cycle_id, cycle.timestamp, cycle.sources_evaluated,
+                    cycle.strategies_evaluated,
+                    json.dumps(cycle.sources_amplified),
+                    json.dumps(cycle.sources_deprioritized),
+                    json.dumps(cycle.strategies_boosted),
+                    json.dumps(cycle.strategies_penalized),
+                    cycle.acceptance_rate_before, cycle.acceptance_rate_after,
+                ),
+            )
+            conn.commit()
+        except Exception as exc:
+            log.warning("Could not persist meta-learning cycle: %s", exc)
+
+    def _persist_snapshot(self, snapshot: WeeklySnapshot) -> None:
+        conn = self._history_conn()
+        if conn is None:
+            return
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO weekly_snapshots "
+                "(week_num, timestamp, total_evolutions, accepted, "
+                "acceptance_rate, top_sources_json, top_strategies_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    snapshot.week_num, snapshot.timestamp,
+                    snapshot.total_evolutions, snapshot.accepted,
+                    snapshot.acceptance_rate,
+                    json.dumps(snapshot.top_sources),
+                    json.dumps(snapshot.top_strategies),
+                ),
+            )
+            conn.commit()
+        except Exception as exc:
+            log.warning("Could not persist weekly snapshot: %s", exc)
 
     def record_evolution(
         self,
@@ -504,8 +641,17 @@ class RecursiveMetaLearner:
 
     def optimize(self) -> MetaLearningCycle:
         """Run one meta-learning optimization cycle."""
+        # The rate now is "before" for this cycle and "after" for the last
+        # one: that pair is what shows whether a cycle helped.  (Both fields
+        # were persisted but never set.)
+        rate = self._acceptance_rate()
+        if self._cycles:
+            self._cycles[-1].acceptance_rate_after = rate
+            self._persist_cycle(self._cycles[-1])
         cycle = self._prioritizer.run()
+        cycle.acceptance_rate_before = rate
         self._cycles.append(cycle)
+        self._persist_cycle(cycle)
         log.info(
             "Meta-learning cycle: %d sources evaluated, %d amplified, %d deprioritized",
             cycle.sources_evaluated,
@@ -514,12 +660,30 @@ class RecursiveMetaLearner:
         )
         return cycle
 
+    def _acceptance_rate(self) -> float:
+        """Share of all recorded strategy attempts that were accepted."""
+        strategies = self._strategies.get_strategies()
+        attempts = sum(s.total_attempts for s in strategies)
+        return round(sum(s.accepted for s in strategies) / attempts, 4) if attempts else 0.0
+
+    def recent_cycles(self, since: Any = None, limit: int = 20) -> List[MetaLearningCycle]:
+        """Optimization cycles newest first; ``since`` (epoch, ISO-8601
+        string or datetime) keeps those run after that time."""
+        cutoff = None
+        if since is not None:
+            cutoff = parse_timestamp(since)
+            if cutoff is None:
+                raise ValueError(f"since is not a time: {since!r}")
+        cycles = sorted(self._cycles, key=lambda c: c.timestamp, reverse=True)
+        if cutoff is not None:
+            cycles = [c for c in cycles if c.timestamp >= cutoff]
+        return cycles[:max(0, limit)]
+
     def snapshot_week(self, week_num: int, total: int, accepted: int) -> WeeklySnapshot:
         """Record a weekly acceptance rate snapshot."""
         rate = accepted / max(total, 1)
-        top_sources = [s.source_id for s in self._sources.get_top_sources(5)]
-        strategies = self._strategies.get_strategies()
-        top_strats = [s.strategy_id for s in strategies[:5]]
+        top_sources = [s.source_id for s in self.get_source_rankings()[:5]]
+        top_strats = [s.strategy_id for s in self.get_strategy_rankings()[:5]]
 
         snapshot = WeeklySnapshot(
             week_num=week_num,
@@ -530,7 +694,13 @@ class RecursiveMetaLearner:
             top_sources=top_sources,
             top_strategies=top_strats,
         )
+        # One snapshot per week, as in the table (week_num is its key): a
+        # second call for the same week replaces the first instead of
+        # counting twice in trend() until the next restart.
+        self._snapshots = [s for s in self._snapshots if s.week_num != week_num]
         self._snapshots.append(snapshot)
+        self._snapshots.sort(key=lambda s: s.week_num)
+        self._persist_snapshot(snapshot)
         return snapshot
 
     def trend(self) -> Dict[str, Any]:
@@ -572,13 +742,26 @@ class RecursiveMetaLearner:
         """Register a mutation strategy for tracking."""
         self._strategies.register_strategy(strategy_id, name)
 
+    def _by_recency(self, items: list, score_of: Callable[[Any], float]) -> list:
+        ranked = rerank_by_recency(
+            items, score_of=score_of, time_of=lambda r: r.last_used,
+            half_life_days=self.recency_half_life_days,
+            strength=self.recency_strength, floor=self.recency_floor,
+        )
+        return [item for _score, item in ranked]
+
     def get_source_rankings(self) -> List[SourceRecord]:
-        """Get sources ranked by value."""
-        return self._sources.get_top_sources()
+        """Get sources ranked by acceptance rate, leaning to recent use."""
+        if self.recency_strength <= 0:
+            return self._sources.get_top_sources()
+        return self._by_recency(
+            self._sources.get_top_sources(100),
+            lambda s: s.accepted_uses / max(s.total_uses, 1))[:10]
 
     def get_strategy_rankings(self) -> List[StrategyRecord]:
-        """Get strategies ranked by weight."""
-        return self._strategies.get_strategies()
+        """Get strategies ranked by weight, leaning to recent use."""
+        return self._by_recency(
+            self._strategies.get_strategies(), lambda s: s.weight)
 
     def stats(self) -> Dict[str, Any]:
         """Aggregate meta-learning statistics."""
@@ -590,6 +773,8 @@ class RecursiveMetaLearner:
             "total_strategies": len(strategies),
             "optimization_cycles": len(self._cycles),
             "weekly_snapshots": len(self._snapshots),
+            "latest_cycle_at": max(
+                (c.timestamp for c in self._cycles), default=None),
             "trend": self.trend(),
         }
 

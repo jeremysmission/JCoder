@@ -1,0 +1,11 @@
+{
+  "timestamp": "20260510_191027",
+  "model": "jcoder-qwen27b-r2",
+  "rag_success": true,
+  "rag_error": "",
+  "rag_output_chars": 7370,
+  "rag_preview": "[1] (agent_memory, score=0.025)\n## 6. GIT WORKFLOW PATTERNS\n\n### Branch Strategy (GitHub Flow)\n```\nmain (always deployable)\n  |\n  +-- feature/add-search-api    (short-lived feature branch)\n  +-- fix/query-timeout         (bug fix branch)\n  +-- release/v1.2.0            (release branch, if needed)\n```\n\n### Pre-Commit Hooks\n```yaml\n# .pre-commit-config.yaml\nrepos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: v4.5.0\n    hooks:\n      - id: trailing-whitespace\n      - id: end-of-file-fixer\n      - id: check-yaml\n      - id: check-json\n      - id: check-added-large-files\n        args: [\"--maxkb=1000\"]\n\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n    rev: v0.3.0\n    hooks:\n      - id: ruff\n        args: [\"--fix\"]\n      - id: ruff-format\n```\n\n### Commit Message Convention\n```\n<type>: <short descri\nSource: \n\n[2] (agent_memory, score=0.024)\n### Exception Hierarchy Best Practices\n```python\n# Define application-specific exceptions\nclass AppError(Exception):\n    \"\"\"B",
+  "pipeline_active": true,
+  "smart_orchestrator_active": true,
+  "memory_entries": 111
+}

@@ -6,8 +6,7 @@ them to markdown compatible with corpus_pipeline.ingest_markdown_docs.
 
 Output: $JCODER_DATA\\clean_source\\rfc\\
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/download_rfc.py
 """
 from __future__ import annotations
@@ -114,7 +113,7 @@ def _rfc_to_markdown(number: int, title: str, text: str) -> str:
     return header + body
 
 
-def main():
+def main() -> dict:
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -160,6 +159,16 @@ def main():
     print(f"  From cache: {stats['cached']}")
     print(f"  Converted:  {stats['converted']}")
     print(f"  Failed:     {stats['failed']}")
+    # What download_all.py reports: converted RFCs now on disk.
+    stats["files_written"] = sum(1 for _ in OUTPUT_DIR.glob("rfc*.md"))
+    stats["elapsed_s"] = round(elapsed, 1)
+    return stats
+
+
+def download_rfc() -> dict:
+    """Entry point used by scripts/download_all.py (which imported this name
+    before it existed, so the RFC step always failed with ImportError)."""
+    return main()
 
 
 if __name__ == "__main__":

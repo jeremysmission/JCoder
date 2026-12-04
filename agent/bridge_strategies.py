@@ -11,6 +11,13 @@ from typing import Any, Callable, Dict, List, Optional
 log = logging.getLogger(__name__)
 
 
+# The agent's tool loop has no retrieval confidence to report.  Solutions are
+# archived, and looked up, under this one neutral value: archiving them at
+# 1.0 / 0.0 (the outcome) while looking them up at 0.5 meant a lookup could
+# never land in the niche a task had been stored in.
+AGENT_RETRIEVAL_CONFIDENCE = 0.5
+
+
 class BridgeStrategyMixin:
     """Mixin providing strategy selection, cascade routing, and reasoning
     enhancement methods.  Mixed into AgentBridge in agent/bridge.py.
@@ -60,7 +67,7 @@ class BridgeStrategyMixin:
             behavior = _compute_behavior(
                 query_complexity=sig.complexity,
                 answer_type=sig.query_type,
-                retrieval_confidence=0.5,
+                retrieval_confidence=AGENT_RETRIEVAL_CONFIDENCE,
             )
             niche = self.qd_archive.lookup(behavior)
             if niche and niche.get("fitness", 0) > 0.5:

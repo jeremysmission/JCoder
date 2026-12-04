@@ -38,7 +38,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, describe_time, is_since
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
+from core.sqlite_owner import ClosingConnection
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +126,34 @@ def _prompt_id(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
+_WRAPPING_FENCE_RE = re.compile(r"```[\w-]*[ \t]*\n(.*?)\n?```", re.DOTALL)
+
+
+def _clean_prompt_text(raw: str) -> str:
+    """Reduce a mutation/crossover reply to the prompt it proposes.
+
+    The reply becomes a candidate *system prompt*, so the model's reasoning
+    block and a code fence wrapped around the whole reply must not be kept
+    as part of it.
+    """
+    text = strip_reasoning(raw or "").strip()
+    fenced = _WRAPPING_FENCE_RE.fullmatch(text)
+    if fenced:
+        text = fenced.group(1).strip()
+    return text
+
+
+def _duel_verdict(raw: str) -> str:
+    """Return 'A' or 'B' from a judge reply, or '' when it names neither
+    (or both).  Looks for the capital letter as a word, so "Answer: B" is B
+    and the article in "B is a better answer" is not read as a vote for A."""
+    text = strip_reasoning(raw or "").strip()
+    letters = set(re.findall(r"\b([AB])\b", text))
+    if not letters and text.upper() in ("A", "B"):
+        letters = {text.upper()}  # a bare lowercase "a" / "b"
+    return letters.pop() if len(letters) == 1 else ""
+
+
 class PromptEvolver:
     """
     Evolutionary prompt optimization using the LLM as both mutator and evaluator.
@@ -140,6 +172,9 @@ class PromptEvolver:
         db_path: str = "_prompt_evo/lineage.db",
         population_size: int = 8,
         seed: int = 42,
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
         """
         Args:
@@ -148,17 +183,21 @@ class PromptEvolver:
                      Evaluates how well a prompt performs on a query.
             db_path: SQLite path for lineage tracking
             population_size: Number of prompt variants per generation
+            recency_*: how much ``champion_history`` favours prompts that
+                     were evaluated recently (strength 0 = score only)
         """
         self.runtime = runtime
         self.eval_fn = eval_fn
         self.pop_size = population_size
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self.rng = random.Random(seed)
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -362,7 +401,7 @@ class PromptEvolver:
                 max_tokens=512,
             )
 
-            text = raw.strip()
+            text = _clean_prompt_text(raw)
             if len(text) < 20:
                 return None
 
@@ -403,7 +442,7 @@ class PromptEvolver:
                 temperature=0.5,
                 max_tokens=512,
             )
-            text = raw.strip()
+            text = _clean_prompt_text(raw)
             if len(text) < 20:
                 return None
 
@@ -429,23 +468,36 @@ class PromptEvolver:
             return queries
         return self.rng.sample(queries, n)
 
-    def champion_history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Return top prompts from the lineage database."""
+    def champion_history(self, limit: int = 20,
+                         since: Any = None) -> List[Dict[str, Any]]:
+        """Return top prompts from the lineage database.
+
+        Ranked on the evaluation score scaled by how recently the prompt
+        was evaluated (``self.recency``): a score measured last week says
+        more about the model in use now than one measured a year ago, but
+        a clearly better old prompt still comes first.  ``evaluated_at`` /
+        ``evaluated`` show when; ``since`` (epoch seconds or ISO time)
+        keeps only prompts evaluated from that time on.
+        """
         with self._connect() as conn:
-            cur = conn.execute(
+            rows = conn.execute(
                 "SELECT prompt_id, text, generation, mutation_type, "
-                "avg_score, eval_count FROM prompt_lineage "
-                "ORDER BY avg_score DESC LIMIT ?",
-                (limit,),
-            )
-            return [
-                {
-                    "prompt_id": r[0], "text": r[1],
-                    "generation": r[2], "mutation_type": r[3],
-                    "avg_score": r[4], "eval_count": r[5],
-                }
-                for r in cur.fetchall()
-            ]
+                "avg_score, eval_count, created_at FROM prompt_lineage "
+                "ORDER BY avg_score DESC"
+            ).fetchall()
+        rows = [r for r in rows if is_since(r[6], since)]
+        ranked = self.recency.rerank(
+            rows, score_of=lambda r: r[4] or 0.0, time_of=lambda r: r[6])
+        return [
+            {
+                "prompt_id": r[0], "text": r[1],
+                "generation": r[2], "mutation_type": r[3],
+                "avg_score": r[4], "eval_count": r[5],
+                "evaluated_at": r[6], "evaluated": describe_time(r[6]),
+                "ranking_score": score,
+            }
+            for score, r in ranked[:max(0, limit)]
+        ]
 
     # ------------------------------------------------------------------
     # Prompt Duel (arXiv:2510.13907) — label-free pairwise comparison
@@ -483,21 +535,23 @@ class PromptEvolver:
                 if self.rng.random() < 0.5:
                     judge_prompt = _DUEL_JUDGE_PROMPT.format(
                         query=q, answer_a=answer_a, answer_b=answer_b)
-                    verdict = self.runtime.generate(
-                        judge_prompt, [], max_tokens=4).strip().upper()
-                    if verdict.startswith("B"):
+                    verdict = _duel_verdict(self.runtime.generate(
+                        judge_prompt, [], max_tokens=4))
+                    if verdict == "B":
                         challenger_wins += 1
                 else:
                     judge_prompt = _DUEL_JUDGE_PROMPT.format(
                         query=q, answer_a=answer_b, answer_b=answer_a)
-                    verdict = self.runtime.generate(
-                        judge_prompt, [], max_tokens=4).strip().upper()
-                    if verdict.startswith("A"):
+                    verdict = _duel_verdict(self.runtime.generate(
+                        judge_prompt, [], max_tokens=4))
+                    if verdict == "A":
                         challenger_wins += 1
             except Exception:
                 logger.debug("Duel round failed for query=%r", q, exc_info=True)
 
-        return challenger_wins > n_rounds // 2
+        # Majority of the rounds actually played: with fewer queries than
+        # n_rounds the old "n_rounds // 2" bar could never be cleared.
+        return challenger_wins > len(test_qs) / 2
 
     # ------------------------------------------------------------------
     # MOPrompt: Multi-objective Pareto front (accuracy vs token cost)

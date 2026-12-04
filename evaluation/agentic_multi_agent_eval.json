@@ -1,0 +1,37 @@
+[
+  {"id": "multi_001", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "Design a multi-agent system where 4 AI coding agents work on a shared codebase for a 24-hour mission. Agents will go stale (context fills up, they slow down, start making mistakes, or silently stop producing). Design the complete operational framework: how do you detect staleness, how do you replace agents without losing work, how do you prevent agents from conflicting with each other, and how do you maintain mission continuity when handoffs happen? Be specific about monitoring techniques, not abstract.",
+   "expected_keywords": ["heartbeat", "handover", "stale", "replace", "monitor", "context", "compaction", "conflict", "lock", "branch", "war room", "dispatch", "coordinator", "check", "status", "timeout", "idle"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}},
+
+  {"id": "multi_002", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "You are the coordinator agent for a 3-agent overnight coding mission. At 3am you notice Agent-2 hasn't written a file in 90 minutes, its last war room post was at 1:15am, but its process is still running and GPU utilization shows 12% (should be 40%+ for active inference). Agent-3 just posted 'READY FOR QA' on a task that Agent-2 was supposed to review first. What are your next 5 actions in priority order? Be specific — commands, checks, decisions.",
+   "expected_keywords": ["nvidia-smi", "check", "file", "timestamp", "replace", "spawn", "handover", "review", "queue", "reassign", "status", "post", "war room", "kill", "restart"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}},
+
+  {"id": "multi_003", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "You have a coordinator agent and 3 worker agents sharing a git repo. Two workers edited the same file simultaneously and now there's a merge conflict. One worker's changes are a critical bug fix, the other's are a feature addition. Neither worker knows about the other's changes. The coordinator needs to resolve this without losing either change and without interrupting the workers on their next tasks. Design the resolution protocol.",
+   "expected_keywords": ["branch", "merge", "conflict", "diff", "cherry-pick", "stash", "resolve", "commit", "lock", "file", "coordinate", "review", "priority", "critical", "fix"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}},
+
+  {"id": "multi_004", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "Design 5 different techniques to detect if an AI agent has gone stale or is no longer productive during an overnight autonomous run, WITHOUT directly asking the agent (it might lie or be too stale to respond accurately). Each technique should use a different observable signal. Rank them by reliability.",
+   "expected_keywords": ["file", "timestamp", "mtime", "gpu", "nvidia-smi", "utilization", "log", "output", "diff", "git", "heartbeat", "size", "token", "progress", "copy", "inspect", "shadow", "metadata"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}},
+
+  {"id": "multi_005", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "You need to replace a stale agent mid-mission without losing context. The stale agent has 2 hours of work context that the replacement agent needs. Design 3 different handover strategies, explain the tradeoffs of each (speed vs completeness vs risk of information loss), and recommend which one for a time-critical overnight mission.",
+   "expected_keywords": ["handover", "document", "summary", "context", "file", "write", "read", "git", "diff", "log", "state", "progress", "todo", "remaining", "quick", "thorough", "tradeoff"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}},
+
+  {"id": "multi_006", "category": "multi_agent_ops", "difficulty": "expert",
+   "question": "Design a 'shadow QA' system where a coordinator can inspect an agent's work quality without the agent knowing it's being watched and without interrupting the agent's active file locks. The coordinator needs to see: what files changed, quality of changes, whether tests pass, and whether the agent is following the sprint plan. All without touching the agent's working directory.",
+   "expected_keywords": ["copy", "clone", "shadow", "worktree", "read-only", "snapshot", "diff", "test", "inspect", "parallel", "directory", "separate", "observe", "non-intrusive", "lock"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.4}}
+]

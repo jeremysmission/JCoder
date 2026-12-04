@@ -1,0 +1,31 @@
+Counters & Metrics Mapping:
+inserted_total: Initialized to zero in ingest_chunks. Incremented per batch after Arrow conversion and table append. Finalized as method return. Output dependency: Pipeline orchestrators tracking ingestion throughput. Early return risk: Returns zero immediately if input chunks list is empty, bypassing batch processing.
+IngestIntegrityReport fields: Initialized in verify_ingest_completeness from caller arguments and self.count(). Finalized as returned dataclass. Output dependency: CI/CD gates, monitoring dashboards, audit logs. Early return risk: self.count() catches exceptions and returns zero, potentially masking table corruption as zero delta.
+ChunkResult schema: Initialized in hybrid_search, metadata_path_search, and fetch_source_head_chunks from raw DB rows. Finalized as returned list. Output dependency: Prompt builders, evaluators, audit dashboards. Early return risk: Returns empty list if table is None, query fails, or path terms are empty, bypassing result mapping.
+Score metric: Mapped from _relevance_score or _distance. Defaults to 0.0 (hybrid), -1.0 (path), or -2.0 (head chunks). Initialized during row mapping. Finalized in ChunkResult. Output dependency: Ranking algorithms, relevance filters. Early return risk: Fallback paths use hardcoded negatives, which may break downstream threshold filters expecting positive distances.
+
+IngestIntegrityReport Fields & Computation:
+attempted, before_count, inserted, manifest_count: Passed directly from caller.
+after_count: Fetched via self.count() post-ingestion.
+net_delta: after_count minus before_count.
+expected_delta: Equals inserted.
+mismatch: net_delta minus expected_delta.
+duplicates: attempted minus inserted.
+issues: Populated if mismatch is nonzero, manifest count differs from attempted, inserted is negative, or inserted exceeds attempted.
+ok: Boolean property returning true only when issues list is empty.
+
+Public Method Signatures:
+__init__, ingest_chunks, hybrid_search, metadata_path_search, fetch_source_head_chunks, count, verify_ingest_completeness, configure_search, list_indices, has_fts_index, fts_status, has_vector_index, vector_index_stats, vector_index_ready, create_vector_index, optimize, create_fts_index, close.
+
+Functions Over Fifty Lines Needing Extraction:
+ingest_chunks: Combines batch iteration, in-memory deduplication, schema enrichment, and table creation/appending. Extract batch processing and dedup logic into dedicated helpers.
+hybrid_search: Contains nested try-except blocks for hybrid fallback, vector-only fallback, and tuning application. Extract query builder construction and fallback routing.
+metadata_path_search: Mixes SQL clause generation, head/tail fallback querying, and result deduplication. Extract SQL construction and the nested _append_unique helper.
+create_vector_index: Handles heuristic sizing, index creation, async waiting, tuning configuration, and stats aggregation. Extract sizing heuristics and post-creation validation steps.
+
+Schema & Table Creation Preservation:
+Preserve _OPTIONAL_METADATA_FIELDS tuple exactly; it defines forty domain-specific PyArrow types required for regulated data compliance.
+Preserve _records_to_arrow_table schema construction order: core fields (chunk_id, text, enriched_text, vector, source_path, chunk_index, parse_quality) followed by optional fields. Changing order breaks downstream column indexing.
+Preserve table name chunks and vector index name vector_idx.
+Preserve _ensure_optional_metadata_schema runtime mutation logic, which safely adds missing columns and alters null-type placeholders without downtime.
+Preserve FTS index creation on the text column with replace=True to prevent duplicate index errors during retries.

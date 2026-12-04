@@ -1,0 +1,53 @@
+[
+  {
+    "question_id": "rag_ret_001",
+    "category": "rag_retrieval",
+    "score": 0.8375,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.625,
+      "has_imports": 0.5,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8375
+    },
+    "answer": "To perform hybrid search in LanceDB, you combine vector similarity search with BM25 (full-text) search. LanceDB provides a `hybrid_search` method on table objects that handles this combination. You typically need to specify the text column for BM25 and the vector column for similarity search.\n\nHere is a Python function that performs this hybrid search:\n\n```python\nimport lancedb\nfrom lancedb.pydantic import LanceModel, Vector, Text\nfrom lancedb.embeddings import get_registry\n\ndef hybrid_search_lancedb(\n    query: str,\n    table: lancedb.table.Table,\n    embedding_model: str = \"sentence-transformers/all-MiniLM-L6-v2\",\n    k: int = 10,\n    text_column: str = \"text\",\n    vector_column: str = \"vector\"\n) -> list[dict]:\n    \"\"\"\n    Performs hybrid search (vector + BM25) on a LanceDB table.\n\n    Args:\n        query: The search query string.\n        table: A LanceDB table reference.\n        embedding_model: The name of the embedding model to use for vector search.\n        k: Number of top results to return.\n        text_column: Name of the column containing text for BM25 search.\n        vector_column: Name of the column containing vectors for similarity search.\n\n    Returns:\n        A list of dictionaries containing the results with both vector and BM25 scores.\n    \"\"\"\n    # Get the embedding function from the registry\n    embedding_fn = get_registry().get(embedding_model).create()\n\n    # Perform hybrid search\n    # LanceDB's hybrid_search combines vector similarity and BM25 scores.\n    # The 'query' is used for both vector embedding and BM25 text search.\n    results = table.search(query).hybrid(\n        text_column=text_column,\n        vector_column=vector_column,\n        embedding_function=embedding_fn\n    ).limit(k).to_list()\n\n    return results\n\n# Example usage:\n# Assuming you have a LanceDB table named 'my_table' with columns 'text' and 'vector'\n# db = lancedb.connect(\"/tmp/lancedb\")\n# table = db.open_table(\"my_table\")\n# results = hybrid_search_lancedb(\"example query\", table, k=5)\n# for result in results:\n#     print(result)\n```\n\n### Key Points:\n1. **`hybrid()` method**: This method is called on the search object after `.search(query)`. It combines vector similarity and BM25 scores.\n2. **`embedding_function`**: You need to provide an embedding function to convert the query string into a vector for the vector similarity part of the search.\n3. **`text_column` and `vector_column`**: Specify which columns to use for BM25 and vector search, respectively.\n4. **Scoring**: The results will include both `_distance` (vector similarity score) and `_score` (BM25 score) fields, allowing you to see both metrics.\n\n### References:\n- [LanceDB Hybrid Search Documentation](https://lancedb.github.io/lancedb/search/hybrid/)\n- [LanceDB Python API Reference](https://lancedb.github.io/lancedb/api/python/)",
+    "elapsed_s": 80.025,
+    "tokens_used": 816,
+    "passed": true
+  },
+  {
+    "question_id": "rag_ret_002",
+    "category": "rag_retrieval",
+    "score": 0.8143,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.7142857142857143,
+      "has_imports": 0.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8143
+    },
+    "answer": "Reciprocal Rank Fusion (RRF) is a robust method for combining results from different retrieval systems. It assigns a score to each document based on its rank in each individual result list, rather than relying on the raw scores which may not be comparable across different algorithms (like BM25 and Vector Search).\n\nHere is the implementation in Python:\n\n```python\nfrom typing import List, Dict\n\ndef reciprocal_rank_fusion(\n    bm25_results: List[Dict[str, any]],\n    vector_results: List[Dict[str, any]],\n    k: int = 60\n) -> List[Dict[str, any]]:\n    \"\"\"\n    Merges results from BM25 and Vector search using Reciprocal Rank Fusion.\n    \n    Args:\n        bm25_results: List of dicts with 'chunk_id' and 'score' from BM25 search.\n        vector_results: List of dicts with 'chunk_id' and 'score' from Vector search.\n        k: Constant for RRF formula (default 60).\n        \n    Returns:\n        List of dicts with 'chunk_id', 'score' (combined RRF score), sorted by score descending.\n    \"\"\"\n    rrf_scores: Dict[str, float] = {}\n\n    # Process BM25 results\n    for rank, item in enumerate(bm25_results):\n        chunk_id = item['chunk_id']\n        # Rank is 0-indexed in list, but RRF uses 1-based ranking\n        rrf_score = 1 / (k + rank + 1)\n        rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + rrf_score\n\n    # Process Vector results\n    for rank, item in enumerate(vector_results):\n        chunk_id = item['chunk_id']\n        # Rank is 0-indexed in list, but RRF uses 1-based ranking\n        rrf_score = 1 / (k + rank + 1)\n        rrf_scores[chunk_id] = rrf_scores.get(chunk_id, 0) + rrf_score\n\n    # Convert to list of dicts and sort by combined score descending\n    fused_results = [\n        {'chunk_id': chunk_id, 'score': score}\n        for chunk_id, score in rrf_scores.items()\n    ]\n    \n    fused_results.sort(key=lambda x: x['score'], reverse=True)\n    \n    return fused_results\n\n# Example Usage:\nif __name__ == \"__main__\":\n    bm25_res = [\n        {'chunk_id': 'doc_1', 'score': 0.9},\n        {'chunk_id': 'doc_2', 'score': 0.8},\n        {'chunk_id': 'doc_3', 'score': 0.7},\n    ]\n    \n    vector_res = [\n        {'chunk_id': 'doc_2', 'score': 0.95},\n        {'chunk_id': 'doc_1', 'score': 0.85},\n        {'chunk_id': 'doc_4', 'score': 0.75},\n    ]\n    \n    merged = reciprocal_rank_fusion(bm25_res, vector_res)\n    for item in merged:\n        print(item)\n```\n\n### Explanation:\n1. **Ranking**: The input lists are assumed to be pre-sorted by their respective scores in descending order. The index in the list corresponds to the rank (0-indexed). In the RRF formula, rank is 1-based, so we use `rank + 1`.\n2. **Scoring**: For each document, we calculate `1 / (k + rank)` for each source where it appears.\n3. **Aggregation**: We sum these reciprocal ranks for each `chunk_id`. If a document appears in both lists, its scores are added.\n4. **Deduplication & Sorting**: The dictionary `rrf_scores` naturally handles deduplication by `chunk_id`. Finally, we convert the dictionary to a list and sort by the combined score in descending order.\n\n### Reference:\n- Robertson, S., Walker, S., & Hancock-Beaulieu, M. (1998). *Okapi at TREC-7*. NII Technical Report. (While RRF was popularized later, the concept of rank-based fusion is rooted in these early IR works.)\n- Thakur, N., Reimers, N., R\u00fcckl\u00e9, A., Srivastava, A., & Gurevych, I. (2021). *BEIR: A Heterogeneous Benchmark for Information Retrieval*. arXiv preprint arXiv:2104.08663. (RRF is widely used in modern hybrid search benchmarks like BEIR.)",
+    "elapsed_s": 50.94,
+    "tokens_used": 1166,
+    "passed": true
+  },
+  {
+    "question_id": "rag_ret_003",
+    "category": "rag_retrieval",
+    "score": 0.8714,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.5714285714285714,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8714
+    },
+    "answer": "To query a LanceDB table with both semantic similarity and metadata filtering, you can use the `search` method on a LanceDB table object. This method accepts a vector (embedding) for similarity search and an optional `where` parameter for SQL-like metadata filtering.\n\nHere is a Python example using the `lancedb` library:\n\n```python\nimport lancedb\nimport numpy as np\n\ndef query_lancedb_with_filter(\n    uri: str,\n    table_name: str,\n    query_embedding: list[float],\n    filter_expression: str\n) -> list[dict]:\n    \"\"\"\n    Queries a LanceDB table with a metadata filter and semantic similarity.\n\n    Args:\n        uri (str): The URI of the LanceDB database.\n        table_name (str): The name of the table to query.\n        query_embedding (list[float]): The embedding vector for semantic search.\n        filter_expression (str): A SQL-like filter string (e.g., 'source_file = \"manual.pdf\"').\n\n    Returns:\n        list[dict]: A list of dictionaries containing the matching records.\n    \"\"\"\n    # Connect to the database\n    db = lancedb.connect(uri)\n    \n    # Open the table\n    table = db.open_table(table_name)\n    \n    # Perform the search with the filter\n    # The 'where' clause applies the metadata filter before or during the vector search\n    results = table.search(query_embedding).where(filter_expression).to_list()\n    \n    return results\n\n# Example usage:\n# results = query_lancedb_with_filter(\n#     uri=\"./my_lancedb\",\n#     table_name=\"documents\",\n#     query_embedding=[0.1, 0.2, 0.3, ...], # Your embedding vector\n#     filter_expression='source_file = \"manual.pdf\" AND doc_type = \"technical\"'\n# )\n```\n\n### Key Points:\n1. **`table.search(embedding)`**: Initiates a vector similarity search.\n2. **`.where(filter_expression)`**: Applies a SQL-like predicate to filter results by metadata. This ensures that only records matching the metadata criteria are considered in the similarity ranking.\n3. **`.to_list()`**: Converts the result set into a Python list of dictionaries for easy handling.\n\n### References:\n- [LanceDB Python API Documentation](https://lancedb.github.io/lancedb/python/)\n- [LanceDB Vector Search with Filtering](https://lancedb.github.io/lancedb/python/#filtering)",
+    "elapsed_s": 19.554,
+    "tokens_used": 653,
+    "passed": true
+  }
+]

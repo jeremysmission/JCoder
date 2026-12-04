@@ -10,6 +10,7 @@ False-positive conservative: better to leave harmless strings than redact code.
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
 from dataclasses import dataclass, field
@@ -101,7 +102,7 @@ _GENERIC_KEY_RE = re.compile(
 
 # --- Passwords in assignment ---
 _PASSWORD_RE = re.compile(
-    r"""(?:password|passwd|pwd)\s*(?:=|:)\s*["'`]([^"'`]{1,200})["'`]""",
+    r"""(?:password|passwd|pwd)\s*(?:=|:)\s*["'`]([^"'`\r\n]{1,200})["'`]""",
     re.IGNORECASE,
 )
 
@@ -117,8 +118,11 @@ _HEX_SECRET_RE = re.compile(
 )
 
 # --- Email addresses ---
+# The local part is bounded (64 is the RFC 5321 maximum): an unbounded "+"
+# rescans the rest of a long token from every start position, which is
+# quadratic on minified or base64 lines without an "@".
 _EMAIL_RE = re.compile(
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 )
 _EMAIL_SAFE_DOMAINS = {"example.com", "test.com", "localhost", "example.org",
                        "test.org", "noreply.com", "placeholder.com"}
@@ -251,6 +255,14 @@ class PIIScanner:
         findings: List[Finding] = []
         fp_spans = _build_fp_spans(text)
 
+        # Line lookup by bisection. Counting newlines from the start of the
+        # text for every match made large inputs quadratic (and the entropy
+        # pass below cubic); this shadows the module-level helper on purpose.
+        newline_pos = [m.start() for m in re.finditer("\n", text)]
+
+        def _line_number(_text: str, pos: int) -> int:
+            return bisect.bisect_left(newline_pos, pos) + 1
+
         # --- Multi-line: private keys (handle before line-based work) ---
         for m in _PRIVATE_KEY_RE.finditer(text):
             findings.append(Finding(
@@ -341,12 +353,15 @@ class PIIScanner:
                 ))
 
         # --- High-entropy strings in assignment context ---
+        found_lines = {f.line for f in findings}
+        entropy_spans: List[Tuple[int, int]] = []
         for m in _ENTROPY_ASSIGN_RE.finditer(text):
             val = m.group(1)
             if len(val) < 20:
                 continue
             # Skip if already caught by an earlier pattern
-            if any(f.line == _line_number(text, m.start()) for f in findings):
+            line = _line_number(text, m.start())
+            if line in found_lines:
                 continue
             if _in_fp_span(m.start(), m.end(), fp_spans):
                 continue
@@ -355,9 +370,11 @@ class PIIScanner:
                 findings.append(Finding(
                     type="api_key",
                     value=_safe_preview(val),
-                    line=_line_number(text, m.start()),
+                    line=line,
                     pattern_name="high_entropy",
                 ))
+                found_lines.add(line)
+                entropy_spans.append((m.start(1), m.end(1)))
 
         # --- Deduplicate by (type, line, pattern_name) ---
         seen = set()
@@ -371,7 +388,14 @@ class PIIScanner:
 
         # --- Redaction ---
         if self._redact and findings:
-            clean = self._apply_redactions(text)
+            # The entropy rule has no pattern _apply_redactions can re-run,
+            # so its hits are cut out by position first.  Without this a
+            # secret found only by entropy was reported as a finding but
+            # left in the text that goes into the index.
+            clean = text
+            for start, end in sorted(entropy_spans, reverse=True):
+                clean = clean[:start] + _REDACT["api_key"] + clean[end:]
+            clean = self._apply_redactions(clean)
         else:
             clean = text
 
@@ -413,9 +437,13 @@ class PIIScanner:
 
         def _redact_group(pat: re.Pattern, tag: str, grp: int, txt: str) -> str:
             def _repl(m: re.Match) -> str:
+                # Splice by position. str.replace() would also rewrite every
+                # other occurrence of the value inside the match, e.g. the
+                # key name in  password = 'password'  or  pwd = 'd'.
                 full = m.group()
-                secret = m.group(grp)
-                return full.replace(secret, tag)
+                start = m.start(grp) - m.start()
+                end = m.end(grp) - m.start()
+                return full[:start] + tag + full[end:]
             return pat.sub(_repl, txt)
 
         out = _redact_group(_GENERIC_KEY_RE, _REDACT["api_key"], 1, out)

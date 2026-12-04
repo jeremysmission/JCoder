@@ -344,7 +344,10 @@ def run_weekly_scrape(
     output_dir: str = "logs/weekly_scraper",
 ) -> Dict[str, Any]:
     """Run all (or selected) scrapers and ingest results."""
-    all_scrapers = scrapers or ["rss", "changelog", "se"]
+    # None means all of them; an empty list means none.  `scrapers or [...]`
+    # turned an empty list into a full scrape of every site.
+    all_scrapers = (["rss", "changelog", "se"] if scrapers is None
+                    else list(scrapers))
     all_chunks: List[Dict[str, str]] = []
 
     print(f"[OK] Weekly scraper starting at {_timestamp()}")

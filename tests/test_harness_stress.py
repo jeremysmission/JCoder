@@ -227,12 +227,24 @@ class TestAgentStress:
         assert isinstance(result, AgentResult)
 
     def test_llm_returns_empty_string(self):
-        """LLM returning empty content with no tool calls = final answer."""
+        """An empty reply is asked for again, not returned as a blank success."""
         resp = ChatResponse(content="", input_tokens=5, output_tokens=2)
         agent = _make_agent(responses=[resp])
         result = agent.run("hello")
         assert result.success
-        assert result.summary == ""
+        assert result.summary == "Done."
+        assert result.iterations == 2
+
+    def test_llm_keeps_returning_empty_string(self):
+        """A model that never answers ends in a failure that says why."""
+        empty = ChatResponse(content="  ", input_tokens=5, output_tokens=2,
+                             reasoning="thinking...", finish_reason="length")
+        agent = _make_agent(responses=[empty] * 5)
+        result = agent.run("hello")
+        assert not result.success
+        assert "empty answer" in result.summary
+        assert "length" in result.summary
+        assert result.iterations == 3
 
     def test_tool_raises_exception_every_time(self):
         """Tool that always raises should not crash the agent loop."""

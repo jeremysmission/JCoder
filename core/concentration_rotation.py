@@ -189,9 +189,10 @@ class AttentionDecayPredictor:
         log_scores = []
         times = []
         for s in signals:
-            if s.score > 0:
-                log_scores.append(math.log(max(s.score, 0.01)))
-                times.append(s.timestamp - t0)
+            # A score of 0 (total failure) is floored, not skipped: skipping
+            # it hid the strongest sign of decay from the trend.
+            log_scores.append(math.log(max(s.score, 0.01)))
+            times.append(s.timestamp - t0)
 
         if len(log_scores) < 3 or (times[-1] - times[0]) < 1.0:
             return self._decay_rate
@@ -207,9 +208,11 @@ class AttentionDecayPredictor:
             return self._decay_rate
 
         slope = (n * sum_tlq - sum_t * sum_lq) / denom
-        # Decay rate is negative slope (quality decreasing -> positive rate)
-        rate = max(0.0, -slope)
-        return rate if rate > 0 else self._decay_rate
+        # Decay rate is negative slope (quality decreasing -> positive rate).
+        # A measured flat or rising trend is no decay: falling back to the
+        # default rate here predicted a threshold crossing for an agent
+        # whose quality was improving.
+        return max(0.0, -slope)
 
     @property
     def threshold(self) -> float:
@@ -265,9 +268,17 @@ class RoleRotator:
 
         # Pick role with least recent assignment by this agent
         role_last_used: Dict[str, float] = {}
-        for event in reversed(self._rotation_history):
-            if event.agent_id == agent_id and event.new_role not in role_last_used:
-                role_last_used[event.new_role] = event.timestamp
+        for pos in range(len(self._rotation_history) - 1, -1, -1):
+            event = self._rotation_history[pos]
+            if event.agent_id != agent_id:
+                continue
+            # The role left counts as used up to that moment too.  Without
+            # it the role given by assign() never appeared here, so the
+            # second rotation sent the agent straight back to it.  Ordered
+            # by position, not clock time: two rotations can share a tick.
+            for role in (event.new_role, event.old_role):
+                if role and role not in role_last_used:
+                    role_last_used[role] = pos + 1.0
 
         # Sort available roles by last-used time (oldest first)
         available.sort(key=lambda r: role_last_used.get(r, 0.0))

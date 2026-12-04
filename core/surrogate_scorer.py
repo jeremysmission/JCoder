@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.recency import DEFAULT_FLOOR, DEFAULT_HALF_LIFE_DAYS, DEFAULT_STRENGTH, blend
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,9 @@ class SurrogateWeights:
     n_samples: int = 0
     r_squared: float = 0.0
     fitted_at: float = 0.0
+    # Range of the fitted scores; predictions are clamped to it or [0, 1].
+    score_min: float = 0.0
+    score_max: float = 1.0
 
 
 class SurrogateModel:
@@ -118,6 +122,7 @@ class SurrogateModel:
         self,
         feature_matrix: List[Dict[str, float]],
         scores: List[float],
+        sample_weights: Optional[List[float]] = None,
     ) -> float:
         """Fit the surrogate on historical (features, score) pairs.
 
@@ -127,6 +132,7 @@ class SurrogateModel:
         Args:
             feature_matrix: List of feature dicts from extract_features()
             scores: Corresponding true eval scores
+            sample_weights: Optional weight per pair (default: all equal)
 
         Returns:
             R-squared value (0.0 to 1.0)
@@ -136,6 +142,10 @@ class SurrogateModel:
             return 0.0
 
         n = len(scores)
+        sw = list(sample_weights) if sample_weights else [1.0] * n
+        total_w = sum(sw)
+        if len(sw) != n or total_w <= 0:
+            sw, total_w = [1.0] * n, float(n)
 
         # Collect all feature names
         all_features = set()
@@ -152,8 +162,9 @@ class SurrogateModel:
         stds: Dict[str, float] = {}
         for fname in feature_names:
             vals = [fm.get(fname, 0.0) for fm in feature_matrix]
-            mean = sum(vals) / n
-            var = sum((v - mean) ** 2 for v in vals) / max(n - 1, 1)
+            mean = sum(w * v for w, v in zip(sw, vals)) / total_w
+            var = (sum(w * (v - mean) ** 2 for w, v in zip(sw, vals))
+                   / max(total_w - 1, 1))
             means[fname] = mean
             stds[fname] = math.sqrt(var) if var > 0 else 1.0
 
@@ -166,28 +177,29 @@ class SurrogateModel:
                 row.append((raw - means[fname]) / stds[fname])
             X.append(row)
 
-        y_mean = sum(scores) / n
+        y_mean = sum(w * s for w, s in zip(sw, scores)) / total_w
         y = [s - y_mean for s in scores]
 
-        # Ridge regression: w = (X^T X + lambda I)^-1 X^T y
+        # Ridge regression: w = (X^T W X + lambda I)^-1 X^T W y
         # For small feature sets, solve normal equations directly
         d = len(feature_names)
-        ridge_lambda = 0.01 * n  # regularization strength
+        ridge_lambda = 0.01 * total_w  # regularization strength
 
-        # X^T X + lambda I
+        # X^T W X + lambda I
         XtX = [[0.0] * d for _ in range(d)]
-        for row in X:
+        for row_idx, row in enumerate(X):
             for i in range(d):
+                wi = sw[row_idx] * row[i]
                 for j in range(d):
-                    XtX[i][j] += row[i] * row[j]
+                    XtX[i][j] += wi * row[j]
         for i in range(d):
             XtX[i][i] += ridge_lambda
 
-        # X^T y
+        # X^T W y
         Xty = [0.0] * d
         for row_idx, row in enumerate(X):
             for i in range(d):
-                Xty[i] += row[i] * y[row_idx]
+                Xty[i] += sw[row_idx] * row[i] * y[row_idx]
 
         # Solve via Gaussian elimination
         w = _solve_linear(XtX, Xty)
@@ -204,6 +216,8 @@ class SurrogateModel:
             feature_stds=stds,
             n_samples=n,
             fitted_at=time.time(),
+            score_min=min(scores),
+            score_max=max(scores),
         )
 
         # Compute R-squared
@@ -211,8 +225,8 @@ class SurrogateModel:
         ss_tot = 0.0
         for row_idx, row in enumerate(X):
             pred = sum(row[i] * w[i] for i in range(d))
-            ss_res += (y[row_idx] - pred) ** 2
-            ss_tot += y[row_idx] ** 2
+            ss_res += sw[row_idx] * (y[row_idx] - pred) ** 2
+            ss_tot += sw[row_idx] * y[row_idx] ** 2
 
         r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
         self._weights.r_squared = max(0.0, min(1.0, r2))
@@ -236,7 +250,9 @@ class SurrogateModel:
             std = w.feature_stds.get(fname, 1.0)
             score += weight * (raw - mean) / std
 
-        return max(0.0, min(1.0, score))
+        # Clamp to the scale the model was trained on: a fixed [0, 1] clamp
+        # turned every prediction into 1.0 when scores are percentages.
+        return max(min(0.0, w.score_min), min(max(1.0, w.score_max), score))
 
     def predict_config(self, config: Dict[str, Any]) -> float:
         """Convenience: extract features and predict in one call."""
@@ -253,6 +269,8 @@ class SurrogateModel:
             "n_samples": w.n_samples,
             "r_squared": w.r_squared,
             "fitted_at": w.fitted_at,
+            "score_min": w.score_min,
+            "score_max": w.score_max,
         }
 
     def from_dict(self, data: Dict[str, Any]) -> None:
@@ -265,6 +283,8 @@ class SurrogateModel:
             n_samples=data.get("n_samples", 0),
             r_squared=data.get("r_squared", 0.0),
             fitted_at=data.get("fitted_at", 0.0),
+            score_min=data.get("score_min", 0.0),
+            score_max=data.get("score_max", 1.0),
         )
         self._fitted = bool(self._weights.weights)
 
@@ -344,24 +364,46 @@ class SurrogateEvalStore:
         db_path: str | Path = "_surrogate/eval_store.db",
         refit_interval: int = 10,
         min_samples: int = 5,
+        recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = DEFAULT_STRENGTH,
+        recency_floor: float = DEFAULT_FLOOR,
+        explore_every: int = 5,
     ):
         """
         Args:
             db_path: SQLite path for persistent history
             refit_interval: Refit surrogate every N new samples
             min_samples: Minimum samples before fitting
+            recency_half_life_days / recency_strength / recency_floor:
+                newer evaluations weigh more in the fit (core.recency.blend);
+                strength 0 weighs all rows the same
+            explore_every: evaluate every Nth candidate in a row that the
+                filter would reject (0 = never), so new scores keep coming
         """
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._owner = SQLiteConnectionOwner(self._db_path)
         self._refit_interval = refit_interval
         self._min_samples = max(3, min_samples)
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
+        self._explore_every = max(0, int(explore_every))
+        self._rejected_in_a_row = 0
         self._since_last_fit = 0
         self.model = SurrogateModel()
 
         conn = self._owner.connect()
         conn.executescript(_STORE_SCHEMA)
         conn.commit()
+
+        # The model itself is never saved, only the history.  Rebuild it
+        # here, otherwise a process that records fewer than refit_interval
+        # evaluations per run never has a fitted surrogate.
+        try:
+            self.refit()
+        except Exception as exc:
+            log.warning("Surrogate refit from stored history failed: %s", exc)
 
     def _conn(self) -> sqlite3.Connection:
         return self._owner.connect()
@@ -403,10 +445,20 @@ class SurrogateEvalStore:
         """Pre-filter: should this config go through expensive real eval?
 
         Returns True if surrogate is not fitted or predicts above threshold.
+        ``threshold`` is on the same scale as the recorded scores.
         """
         if not self.model.is_fitted:
             return True  # no surrogate yet, evaluate everything
-        return self.model.predict_config(config) >= threshold
+        if self.model.predict_config(config) >= threshold:
+            self._rejected_in_a_row = 0
+            return True
+        # A rejected candidate is never evaluated, so it never becomes
+        # training data: without this the filter can lock itself shut.
+        self._rejected_in_a_row += 1
+        if self._explore_every and self._rejected_in_a_row >= self._explore_every:
+            self._rejected_in_a_row = 0
+            return True
+        return False
 
     def refit(self) -> float:
         """Refit the surrogate model on all accumulated data.
@@ -415,7 +467,7 @@ class SurrogateEvalStore:
         """
         conn = self._conn()
         rows = conn.execute(
-            "SELECT features_json, true_score FROM eval_history "
+            "SELECT features_json, true_score, timestamp FROM eval_history "
             "ORDER BY timestamp DESC LIMIT 1000"
         ).fetchall()
 
@@ -424,8 +476,11 @@ class SurrogateEvalStore:
 
         feature_matrix = [json.loads(r[0]) for r in rows]
         scores = [r[1] for r in rows]
+        now = time.time()
+        weights = [blend(1.0, r[2], now, self.recency_half_life_days,
+                         self.recency_strength, self.recency_floor) for r in rows]
 
-        r2 = self.model.fit(feature_matrix, scores)
+        r2 = self.model.fit(feature_matrix, scores, weights)
         self._since_last_fit = 0
 
         log.info(

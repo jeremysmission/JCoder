@@ -1,0 +1,21 @@
+**Counters & Transfer Metrics**
+- `total_files`: Init 0 in `TransferStats`. Incremented in `submit_next` per discovered file and `_record_failed_discovery`. Finalized via `to_dict()`/checkpoints. Dependency: UI progress, manifest audit. Risk: Dynamic counting means abrupt stops yield lower totals than actual source tree size.
+- `files_copied/skipped/deferred/unsupported/failed`: Init 0. Incremented in `_apply_result` based on `_CopyResult.status`. Finalized in progress payloads. Dependency: Pipeline routing, success/failure reporting. Risk: Cancelled futures in `_run_parallel_stream` bypass `_apply_result`, leaving counts inconsistent with disk state.
+- `bytes_transferred/bytes_total`: Init 0. `bytes_total` set in `_run_parallel_stream` (known or accumulated). `bytes_transferred` incremented on successful copies. Dependency: Quota tracking, progress bars. Risk: Partial transfers only count on success; interrupted discovery underestimates `bytes_total`.
+- `network_stalls`: Init 0. Incremented in `_apply_result` on timeout/stall errors. Dependency: Alerting, retry tuning. Risk: Undercounted if worker threads are killed before result aggregation.
+- `errors`: Init `[]`. Appended in `_record_failed_discovery` and `_apply_result`. Dependency: Failure reporting. Risk: Truncated on unhandled exceptions before `finally`.
+
+**Resume & State Fields**
+- `_manifest`/`_run_id`: Init in `_run_transfer`. Used for checkpointing/audit. Dependency: Crash recovery. Risk: Unhandled exceptions before `finally` leave DB open/run unmarked.
+- `_checkpoint_thread`/`_checkpoint_stop`: Init in `__init__`/`_run_transfer`. Background persistence. Dependency: Progress durability. Risk: Thread leak if `finally` skipped; `checkpoints_logged` may lag.
+- `_hash_cache`: Init `{}`. Caches SHA256 for resume checks. Dependency: Skip logic performance. Risk: Memory growth on massive trees; cleared only on GC.
+- `_incoming_dir`/`_quarantine_dir`: Init in `__init__`. Temp/quarantine staging. Dependency: Crash resilience. Risk: Stale `.tmp` files if `_cleanup_incoming` fails or is skipped.
+
+**Early Return Risks (Systemic)**
+`_run_parallel_stream`: `should_stop()` breaks loops. Pending futures are cancelled but not aggregated. Counters freeze at last processed batch. `maybe_emit_progress(force=True)` mitigates, but abrupt thread death skips it.
+`_copy_one`: Multiple early returns (`skipped`, `failed`). All record to manifest and return results, so counters are safe. `pre_stat` fallback prevents undefined references on early stat failures.
+`_run_transfer`: `try/finally` ensures cleanup, but unhandled exceptions before `finally` leave `_manifest` open and `phase` stuck at `'transferring'`.
+
+**Functions >50 Lines Requiring Extraction**
+- `_run_parallel_stream` (~80 lines): Combines task submission, pool management, cancellation, progress throttling, and result aggregation. Split into `_submit_batch`, `_aggregate_results`, and `_handle_cancellation`.
+- `_copy_one` (~70 lines): Merges pre-flight checks, retry loop, hash verification, metadata preservation, quarantine, and manifest recording. Split into `_pre_flight_check`, `_execute_copy_with_retries`, `_verify_and_finalize`, and `_record_copy_result`.

@@ -69,6 +69,11 @@ class PptParser:
             except struct.error:
                 break
             pos += 8
+            if (ver_inst & 0x000F) == 0x000F:
+                # Container record: its payload is a sequence of child
+                # records. Skipping rec_len bytes here jumped over every
+                # text atom stored inside (slide text lives in containers).
+                continue
             if pos + rec_len > len(data):
                 break
             if rec_type == _TEXT_CHARS_ATOM:

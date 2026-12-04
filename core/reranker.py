@@ -30,7 +30,9 @@ class Reranker:
         self.endpoint = config.endpoint.rstrip("/")
         self.model_name = config.name
         self.enabled = config.enabled
-        self._client = make_client(timeout_s=timeout)
+        # for_url: a loopback reranker skips proxies and redirects, as the
+        # LLM and embedding clients already do.
+        self._client = make_client(timeout_s=timeout, for_url=self.endpoint)
         self._gate = gate
 
     def rerank(

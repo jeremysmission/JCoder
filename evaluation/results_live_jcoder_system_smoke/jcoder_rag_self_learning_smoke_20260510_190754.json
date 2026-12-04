@@ -1,0 +1,137 @@
+{
+  "timestamp": "20260510_190754",
+  "build_elapsed_s": 6.191,
+  "config": {
+    "backend": "ollama",
+    "model": "jcoder-qwen27b-r2",
+    "endpoint": "http://localhost:11434/v1",
+    "memory_enabled": true,
+    "federated_enabled": true
+  },
+  "components": {
+    "agent": true,
+    "backend_model": "jcoder-qwen27b-r2",
+    "memory": true,
+    "procedural_memory": true,
+    "telemetry": true,
+    "experience_store": true,
+    "active_learner": true,
+    "meta_cognitive": true,
+    "continual_learner": true,
+    "pipeline": true,
+    "smart_orchestrator": true,
+    "cascade": true,
+    "rag_callback": true
+  },
+  "memory_stats": {
+    "total_entries": 111,
+    "total_tokens_used": 8231,
+    "topics": [
+      "agent_knowledge",
+      "ai_coding_agents_rag_and_model_tooling",
+      "api_design_best_practices",
+      "architecture",
+      "code_quality_review_and_testing",
+      "concurrency_async_python",
+      "database_engineering",
+      "devops_cicd_patterns",
+      "devops_systems_and_security",
+      "docs-staleness",
+      "documentation_engineering",
+      "error_handling_resilience",
+      "javascript_typescript_and_runtime_tooling",
+      "jcoder",
+      "knowledge-note",
+      "python_ai_ml_engineering",
+      "python_and_python_tooling",
+      "repo-overview",
+      "rust_go_java_and_net",
+      "search",
+      "testing_strategy_expert",
+      "time_sensitive",
+      "web_apis_http_and_standards",
+      "week_2026-03-12",
+      "weekly_subject_summary",
+      "weekly_update",
+      "workflow"
+    ],
+    "oldest": "2026-03-07T20:47:26.095970+00:00",
+    "newest": "2026-03-12T02:56:08.715525+00:00",
+    "mode": "hybrid"
+  },
+  "rag_result": {
+    "success": true,
+    "error": "",
+    "output_chars": 7370,
+    "preview": "[1] (agent_memory, score=0.025)\n## 6. GIT WORKFLOW PATTERNS\n\n### Branch Strategy (GitHub Flow)\n```\nmain (always deployable)\n  |\n  +-- feature/add-search-api    (short-lived feature branch)\n  +-- fix/query-timeout         (bug fix branch)\n  +-- release/v1.2.0            (release branch, if needed)\n```\n\n### Pre-Commit Hooks\n```yaml\n# .pre-commit-config.yaml\nrepos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: v4.5.0\n    hooks:\n      - id: trailing-whitespace\n      - id: end-of-file-fixer\n      - id: check-yaml\n      - id: check-json\n      - id: check-added-large-files\n        args: [\"--maxkb=1000\"]\n\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n    rev: v0.3.0\n    "
+  },
+  "memory_search_result": {
+    "success": true,
+    "error": "",
+    "output_chars": 750,
+    "preview": "[1] (score=0.016, confidence=1.00) Task: study:self_learning\n\nResult: memory_search(query=\"self-learning techniques AI agents\", top_k=3)\n    Source: study:self_learning\n[2] (score=0.016, confidence=1.00) ## 6. GIT WORKFLOW PATTERNS\n\n### Branch Strategy (GitHub Flow)\n```\nmain (always deployable)\n  |\n  +-- feature/add-search-api    (short-lived feature branch)\n  +-- fix/query-timeout         (bug fix branch)\n  +-- release/v1.2.0            (release branch, if needed)\n```\n\n### Pre-Commit Hooks\n```y"
+  },
+  "pipeline_health": {
+    "queries_processed": 0,
+    "modules_active": [
+      "meta_cognitive",
+      "reflection",
+      "corrective",
+      "best_of_n",
+      "experience",
+      "telemetry",
+      "star_reasoner",
+      "active_learner",
+      "continual_learner"
+    ],
+    "modules_inactive": [
+      "stigmergy"
+    ],
+    "experience_stats": {
+      "total": 2,
+      "avg_confidence": 1.0,
+      "total_uses": 0,
+      "avg_uses": 0,
+      "avg_q_value": 0,
+      "avg_p2value": 0,
+      "near_miss_count": 0
+    },
+    "telemetry_stats": {
+      "total": 18,
+      "avg_confidence": 0.486,
+      "avg_retrieval_ms": 65.2,
+      "avg_generation_ms": 63804.8,
+      "feedback_good": 0,
+      "feedback_bad": 5
+    },
+    "star_reasoner_stats": {
+      "total_traces": 0,
+      "correct_traces": 0,
+      "accuracy": 0.0,
+      "avg_difficulty": 0
+    },
+    "active_learner_stats": {
+      "total_scored": 9,
+      "unresolved": 9,
+      "avg_learning_value": 0.432
+    },
+    "strategy_preferences": {
+      "explain": "agent",
+      "lookup": "agent"
+    },
+    "continual_health": {
+      "capabilities_tracked": 0,
+      "baselines": {},
+      "total_regression_checks": 0,
+      "failed_checks": 0,
+      "failure_rate": 0.0,
+      "config_snapshots": 0
+    }
+  },
+  "regression_check": {
+    "passed": true,
+    "failed": [],
+    "scores": {},
+    "baselines": {}
+  }
+}

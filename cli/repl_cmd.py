@@ -23,6 +23,12 @@ _HELP_TEXT = """
   /clear              Clear conversation history
   /tools              List available tools
   /model              Show current model info
+
+[bold]Input:[/bold]
+  Each line is one message, and the conversation carries over between them.
+  For a multi-line message (a traceback, a snippet) type ''' on a line of
+  its own, paste, and close with ''' on its own line.
+  Ctrl+C while the agent is working interrupts that turn, not the session.
 """
 
 _AUTOSAVE_INTERVAL = 5
@@ -35,21 +41,76 @@ def _build_stack(
     model: str = "",
     endpoint: str = "",
     working_dir: str = ".",
+    provider: str = "",
 ):
-    """Build the full agent stack via config_loader, with CLI overrides."""
-    from agent.config_loader import load_agent_config, build_agent_from_config
+    """Build the full agent stack via config_loader, with CLI overrides.
 
-    cfg = load_agent_config()
-    if backend:
-        cfg.backend = backend
-    if model:
-        cfg.model = model
-    if endpoint:
-        cfg.endpoint = endpoint
+    Same resolution order as ``jcoder agent run``: --backend/--endpoint,
+    then --provider, $JCODER_PROVIDER, providers.yaml, agent.yaml.  The
+    overrides go through ``override_backend`` so the API key and default
+    model follow the server actually chosen (assigning ``cfg.backend``
+    directly left the key and model of the YAML backend in place).
+    """
+    from agent.config_loader import (
+        build_agent_from_config, load_agent_config, override_backend,
+    )
+    from core.providers import ProviderError
+
+    backend, model, endpoint = backend or "", model or "", endpoint or ""
+    try:
+        cfg = load_agent_config(
+            provider=provider or None,
+            resolve_provider=not (backend or endpoint),
+        )
+    except ProviderError as exc:
+        raise click.ClickException(str(exc)) from exc
+    override_backend(cfg, backend=backend, model=model, endpoint=endpoint)
     cfg.working_dir = working_dir
     cfg.mode = "agent"
-    stack = build_agent_from_config(cfg)
+    try:
+        stack = build_agent_from_config(cfg)
+    except PermissionError as exc:   # network policy refused the endpoint
+        raise click.ClickException(str(exc)) from exc
+    except ValueError as exc:        # bad safety setting in agent.yaml
+        raise click.ClickException(str(exc)) from exc
+    from cli.approval import install_terminal_approval
+    install_terminal_approval(stack.get("tools"))
+
+    # `jcoder detach` in another window stops this agent at its next step.
+    # A server named explicitly for this run is the person's one-off choice
+    # and is not subject to the saved state.
+    import os as _os
+    if not (provider or backend or endpoint
+            or _os.environ.get("JCODER_PROVIDER") or _os.environ.get("JCODER_BASE_URL")):
+        from cli.attach_cmd import detached_stop_check
+        stack["agent"].stop_check = detached_stop_check(cfg.config_dir or None)
     return stack
+
+
+def _adopt_session_id(agent, session_id: str) -> None:
+    """Make the agent save under the REPL's session id.
+
+    The agent saves its own session after every turn; with two different
+    ids each conversation was written to two files.
+    """
+    try:
+        agent.session_id = session_id
+    except AttributeError:
+        agent._session_id = session_id
+
+
+def _read_message(first_line: str) -> str:
+    """Return one message; a line of three quote characters opens a block."""
+    fences = ('"' * 3, "'" * 3)
+    if first_line not in fences:
+        return first_line
+    lines = []
+    while True:
+        line = console.input("[dim]... [/dim]")
+        if line.strip() == first_line:
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
 
 
 # -- Session helpers --------------------------------------------------------
@@ -82,7 +143,7 @@ def _load_session(session_store, session_id, agent):
         console.print(f"[red][FAIL][/red] Session not found: {session_id}")
         return False
     agent._history = data["history"]
-    agent._session_id = session_id
+    _adopt_session_id(agent, session_id)
     agent._total_input_tokens = 0
     agent._total_output_tokens = 0
     agent._steps = []
@@ -104,14 +165,15 @@ def _list_sessions(session_store):
         console.print("No sessions found.")
         return
     table = Table(title=f"Recent Sessions ({len(items)})")
-    table.add_column("ID", style="dim", width=14)
+    # Full ids: /load needs the whole id and the table showed 12 characters.
+    table.add_column("ID", style="dim", no_wrap=True)
     table.add_column("Task", max_width=50)
     table.add_column("Status", width=10)
     table.add_column("Iters", width=5)
     table.add_column("Updated")
     for s in items:
         table.add_row(
-            s.session_id[:12],
+            s.session_id,
             s.task[:50],
             s.status,
             str(s.iterations),
@@ -183,6 +245,14 @@ def _repl_loop(agent, stack, session_id):
         if not user_input:
             continue
 
+        try:
+            user_input = _read_message(user_input)
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[dim]Message discarded.[/dim]")
+            continue
+        if not user_input:
+            continue
+
         # -- Slash commands ------------------------------------------------
 
         cmd_lower = user_input.lower()
@@ -241,8 +311,19 @@ def _repl_loop(agent, stack, session_id):
         # -- Run the agent on user input -----------------------------------
 
         task_label = user_input[:80]
+        # chat() continues the conversation; run() starts a new one each
+        # time, which made every prompt forget the one before it (and wiped
+        # a session just loaded with --session or /load).
+        turn = getattr(agent, "chat", None) or agent.run
         try:
-            result = agent.run(user_input)
+            result = turn(user_input)
+        except KeyboardInterrupt:
+            # Cancels this turn only.  It used to end the REPL without
+            # saving, losing everything since the last autosave.
+            console.print("\n[yellow]Interrupted.[/yellow] "
+                          "Type /quit to exit.")
+            _save_session(session_store, session_id, agent, task_label)
+            continue
         except Exception as exc:
             console.print(f"[red][FAIL][/red] Agent error: {exc}")
             continue
@@ -270,11 +351,15 @@ def _repl_loop(agent, stack, session_id):
 
 @click.command("interactive")
 @click.option(
-    "--backend", default="",
-    help="LLM backend: openai, ollama, anthropic (default from config)",
+    "--backend", default=None,
+    type=click.Choice(["openai", "ollama", "anthropic"]),
+    help="LLM backend protocol (default from config)",
 )
 @click.option("--model", default="", help="Model name (default from config)")
 @click.option("--endpoint", default="", help="API endpoint URL")
+@click.option("--provider", default="",
+              help="Model server profile from config/providers.yaml "
+                   "(see `jcoder provider list`)")
 @click.option(
     "--working-dir", default=".",
     help="Working directory for the agent",
@@ -283,8 +368,14 @@ def _repl_loop(agent, stack, session_id):
     "--session", "resume_session", default=None,
     help="Session ID to resume",
 )
-def interactive(backend, model, endpoint, working_dir, resume_session):
+@click.pass_context
+def interactive(ctx, backend, model, endpoint, provider, working_dir, resume_session):
     """Start an interactive chat REPL with the JCoder agent."""
+    if (ctx.obj or {}).get("mock"):
+        raise click.UsageError(
+            "--mock is not supported by `interactive` "
+            "(the agent would use the real backend and real tools)."
+        )
     working_dir = str(Path(working_dir).resolve())
 
     stack = _build_stack(
@@ -292,6 +383,7 @@ def interactive(backend, model, endpoint, working_dir, resume_session):
         model=model,
         endpoint=endpoint,
         working_dir=working_dir,
+        provider=provider,
     )
 
     agent = stack["agent"]
@@ -303,8 +395,8 @@ def interactive(backend, model, endpoint, working_dir, resume_session):
             try:
                 data = session_store.load(resume_session)
                 agent._history = data["history"]
-                agent._session_id = resume_session
-                session_id = resume_session
+                session_id = data.get("session_id") or resume_session
+                _adopt_session_id(agent, session_id)
                 console.print(
                     f"[green][OK][/green] Resumed session: {session_id}"
                 )
@@ -320,6 +412,7 @@ def interactive(backend, model, endpoint, working_dir, resume_session):
             raise SystemExit(1)
     else:
         session_id = uuid.uuid4().hex[:12]
+        _adopt_session_id(agent, session_id)
         console.print(f"[dim]New session: {session_id}[/dim]")
 
     _repl_loop(agent, stack, session_id)

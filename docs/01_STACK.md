@@ -179,7 +179,7 @@ GPU 0 (24 GB):                    GPU 1 (24 GB):
 ```
 vllm>=0.8.0          # Inference engine, tensor parallel
 tree-sitter>=0.24    # AST parsing
-faiss-gpu>=1.9       # Vector similarity (GPU)
+faiss-cpu>=1.9       # Vector similarity (GPU build on Linux: faiss-gpu-cu12)
 click>=8.0           # CLI framework
 rich>=13.0           # Terminal formatting
 prompt-toolkit>=3.0  # REPL

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
+from agent.llm_backend import DEFAULT_ANTHROPIC_MODEL
 from agent.config_loader import (
     AgentConfig,
     _find_config_dir,
@@ -158,7 +159,8 @@ class TestResolveBackendDefaults:
             {"backend": "ollama"}
         )
         assert backend == "ollama"
-        assert model == "phi4:14b-q4_K_M"
+        # No hardcoded model: "auto" asks the server what it is serving.
+        assert model == "auto"
         assert endpoint == "http://localhost:11434/v1"
         assert api_key_env == ""
 
@@ -180,7 +182,7 @@ class TestResolveBackendDefaults:
             {"backend": "anthropic"}
         )
         assert backend == "anthropic"
-        assert model == "claude-sonnet-4-20250514"
+        assert model == DEFAULT_ANTHROPIC_MODEL
         assert endpoint == ""
         assert api_key_env == "ANTHROPIC_API_KEY"
 
@@ -216,7 +218,7 @@ class TestResolveBackendDefaults:
             {"backend": "openai"}
         )
         assert backend == "openai"
-        assert model == "phi4:14b-q4_K_M"
+        assert model == "auto"
         assert endpoint == "http://localhost:11434/v1"
 
     def test_missing_backend_key_defaults_to_openai(self):
@@ -308,7 +310,7 @@ class TestLoadAgentConfig:
 
         cfg = load_agent_config(config_dir=str(tmp_path))
         # openai with no model/endpoint falls through to ollama defaults
-        assert cfg.model == "phi4:14b-q4_K_M"
+        assert cfg.model == "auto"
         assert cfg.max_iterations == 50
         assert cfg.memory_index_name == "agent_memory"
 
@@ -419,6 +421,7 @@ class TestBuildAgentFromConfig:
         "logger",
         "prompt_builder",
         "config",
+        "skills",
     }
 
     @patch("agent.config_loader.create_backend", create=True)
@@ -789,7 +792,7 @@ class TestEmbedderConfig:
         cfg = AgentConfig()
         assert cfg.embedder_enabled is False
         assert cfg.embedder_endpoint == "http://localhost:11434/v1"
-        assert cfg.embedder_model == "nomic-embed-text-v2-moe"
+        assert cfg.embedder_model == "nomic-embed-text"
         assert cfg.embedder_code_model == ""
         assert cfg.embedder_text_model == ""
         assert cfg.embedder_dimension == 768
@@ -838,7 +841,7 @@ class TestEmbedderConfig:
 
         cfg = load_agent_config(config_dir=str(tmp_path))
         assert cfg.embedder_enabled is False
-        assert cfg.embedder_model == "nomic-embed-text-v2-moe"
+        assert cfg.embedder_model == "nomic-embed-text"
 
 
 class TestBuildEmbedder:

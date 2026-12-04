@@ -32,6 +32,7 @@ from urllib.parse import urlencode
 import httpx
 
 from core.network_gate import NetworkGate
+from core.sqlite_owner import ClosingConnection
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +51,7 @@ class ResponseCache:
         self._init_db()
 
     def _init_db(self) -> None:
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with sqlite3.connect(str(self.db_path), factory=ClosingConnection) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS responses (
@@ -67,7 +68,7 @@ class ResponseCache:
             conn.commit()
 
     def get(self, url: str) -> Optional[Dict[str, str]]:
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with sqlite3.connect(str(self.db_path), factory=ClosingConnection) as conn:
             cur = conn.execute(
                 "SELECT etag, last_modified, status, fetched_ts, body_sha256, body_path "
                 "FROM responses WHERE url=?",
@@ -91,7 +92,7 @@ class ResponseCache:
         if not os.path.exists(body_path):
             Path(body_path).write_bytes(body)
 
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with sqlite3.connect(str(self.db_path), factory=ClosingConnection) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO responses
@@ -136,7 +137,9 @@ class PoliteFetcher:
         self.client = httpx.Client(
             timeout=httpx.Timeout(timeout_s),
             headers={"User-Agent": user_agent},
-            follow_redirects=True,
+            # Redirects are followed by hand in _get, one hop at a time, so
+            # the network gate sees every address and not just the first.
+            follow_redirects=False,
         )
 
     def close(self) -> None:
@@ -150,6 +153,36 @@ class PoliteFetcher:
         if wait > 0:
             time.sleep(wait)
         self._last_by_host[host] = time.time()
+
+    _MAX_REDIRECTS = 5
+
+    def _get(self, url: str, headers: Dict[str, str]):
+        """GET ``url``, re-checking the network policy at every redirect.
+
+        An allowed host that answers with a redirect must not be able to
+        point the harvester at a host that is not allowed, or at a service
+        on this machine.
+        """
+        from core.network_gate import is_loopback_host
+
+        started_local = is_loopback_host(httpx.URL(url).host or "")
+        current = url
+        for _ in range(self._MAX_REDIRECTS + 1):
+            self.gate.guard(current)
+            r = self.client.get(current, headers=headers)
+            location = ""
+            if r.status_code in (301, 302, 303, 307, 308):
+                location = r.headers.get("location", "") or ""
+            if not location:
+                return r
+            target = httpx.URL(current).join(location)
+            if target.scheme not in ("http", "https"):
+                raise PermissionError(f"Redirect to unsupported scheme: {target}")
+            if is_loopback_host(target.host or "") and not started_local:
+                raise PermissionError(
+                    f"Redirect from {current} to this machine ({target}) refused")
+            current = str(target)
+        raise ValueError(f"Too many redirects for {url}")
 
     def get_bytes(self, url: str) -> Tuple[int, bytes, Dict[str, str]]:
         """Fetch URL with conditional GET, retry, and cache."""
@@ -168,7 +201,7 @@ class PoliteFetcher:
             attempt += 1
             self._rate_limit(url)
             try:
-                r = self.client.get(url, headers=headers)
+                r = self._get(url, headers)
                 status = r.status_code
 
                 # Not modified: serve cached body
@@ -193,6 +226,8 @@ class PoliteFetcher:
                 self.cache.put(url, etag=etag, last_modified=last_modified,
                                status=status, body=body)
                 return status, body, {"etag": etag, "url": url}
+            except PermissionError:
+                raise                      # a policy refusal is not retried
             except Exception:
                 if attempt <= self.retries:
                     time.sleep(self.backoff_s * (2 ** (attempt - 1)))

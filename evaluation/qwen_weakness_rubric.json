@@ -1,0 +1,192 @@
+{
+  "_doc": "Qwen 3.6 27B Weakness Rubric v2 — informed by 2025-2026 research on QLoRA, RLVR, RAG alignment, and code review standards. Each dimension now has a treatment method (RAG vs QLoRA vs RLVR vs external guard) based on research consensus.",
+  "research_sources": [
+    "arXiv:2505.15179 — RAG vs Fine-Tuning for Code Completion in Industry",
+    "arXiv:2505.10792 — Finetune-RAG: resist hallucination in RAG",
+    "arXiv:2604.15945 — RAGognizer: hallucination detection head via LoRA",
+    "arXiv:2503.23989 — Rubric Is All You Need (ACM ICER 2025)",
+    "arXiv:2512.23707 — Rubric-based RL rewards for auto-calibrating evaluation",
+    "Meta arXiv:2504.12517 — 14% of Meta diffs devoted to code improvement",
+    "OpenReview — curriculum learning has no significant impact vs random sampling for SFT/RL"
+  ],
+  "qlora_config_recommendations": {
+    "rank": "32-64 (2025 research: intermediate ranks best balance)",
+    "alpha": "equal to rank (conservative) or 2x rank (stronger adaptation)",
+    "dropout": 0.05,
+    "target_modules": "q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj",
+    "learning_rate": "1e-4 to 2e-4 for 20B+ models",
+    "training_examples": "500-2000 high-quality targeted examples (quality > quantity)",
+    "forgetting_prevention": "Mix 10-20% general-purpose examples alongside domain data",
+    "curriculum": "Random sampling works as well as curriculum ordering (2025 finding)"
+  },
+  "dimensions": {
+    "behavioral_preservation": {
+      "label": "Behavioral Preservation",
+      "description": "Did the refactoring preserve ALL existing behavior?",
+      "weight": 3.0,
+      "treatment": "RLVR — use unit test pass/fail as reward signal. Best approach for code correctness.",
+      "training_focus": "Generate pairs where model must refactor WITHOUT changing behavior. Include tricky cases: side effects, mutation, exception propagation."
+    },
+    "dead_code_detection": {
+      "label": "Dead Code Detection",
+      "description": "Did it find and remove unused imports, variables, functions, unreachable branches?",
+      "weight": 1.5,
+      "treatment": "QLoRA — targeted SFT with planted dead code examples. 500-1000 examples.",
+      "training_focus": "Generate code with planted dead code and have model identify + remove them."
+    },
+    "python_idioms": {
+      "label": "Modern Python Idioms",
+      "description": "Does it use modern Python correctly? Path.walk, match/case, dataclasses, etc.",
+      "weight": 1.0,
+      "treatment": "RAG — feed Python 3.12+ docs and modern patterns into JCoder indexes. Knowledge goes stale in weights, stays current in RAG.",
+      "training_focus": "DO NOT TRAIN. Ingest latest Python docs into RAG indexes instead."
+    },
+    "function_extraction": {
+      "label": "Function/Class Decomposition",
+      "description": "Did it extract functions at the right granularity? Not trivial one-liners, not still >50 line functions.",
+      "weight": 2.0,
+      "treatment": "QLoRA — targeted SFT. Show over-extracted and under-extracted examples with correct extractions.",
+      "training_focus": "Give large functions, ask model to decompose. Also give already-clean code and verify model leaves it alone."
+    },
+    "error_handling": {
+      "label": "Error Handling Quality",
+      "description": "Appropriate error handling — not over-engineered, not missing at boundaries.",
+      "weight": 1.5,
+      "treatment": "QLoRA — targeted SFT with boundary vs internal examples.",
+      "training_focus": "Present code with missing error handling at system boundaries. Also present code where model should NOT add error handling."
+    },
+    "performance_awareness": {
+      "label": "Performance & Complexity",
+      "description": "Did it spot O(N^2) loops, hot-path issues, redundant copies?",
+      "weight": 1.5,
+      "treatment": "RAG + QLoRA hybrid — index profiling docs in RAG, train on specific antipattern recognition.",
+      "training_focus": "Plant performance antipatterns in nested loops and have model identify the REAL hot-path, not superficial patterns."
+    },
+    "security_awareness": {
+      "label": "Security Awareness",
+      "description": "Did it catch path traversal, injection, unsafe deserialization?",
+      "weight": 2.0,
+      "treatment": "QLoRA — targeted SFT with OWASP-style vulnerabilities in Python.",
+      "training_focus": "Plant vulnerabilities (pickle.loads, os.system with user input, path traversal) and test detection."
+    },
+    "rag_domain_knowledge": {
+      "label": "RAG/AI Domain Knowledge",
+      "description": "Understanding of embeddings, chunking, retrieval scoring, reranking, context management.",
+      "weight": 2.5,
+      "treatment": "RAG — index RAG architecture papers, V2 design docs, chunking best practices. Knowledge domain, not behavioral.",
+      "training_focus": "DO NOT TRAIN on knowledge. Ingest RAG papers and V2 architecture docs into JCoder indexes."
+    },
+    "api_surface_stability": {
+      "label": "API Surface Stability",
+      "description": "Did it maintain backward-compatible interfaces?",
+      "weight": 2.0,
+      "treatment": "QLoRA — targeted SFT distinguishing public API from internal code.",
+      "training_focus": "Present public API + internal code. Model must refactor internals while keeping public surface stable."
+    },
+    "concurrency_async": {
+      "label": "Concurrency & Async Patterns",
+      "description": "Correct threading, async/await, race condition detection.",
+      "weight": 1.5,
+      "treatment": "QLoRA — targeted SFT with threading bugs and async boundary violations.",
+      "training_focus": "Present code with shared mutable state, missing locks, async/sync boundary violations."
+    },
+    "testing_awareness": {
+      "label": "Testing & Testability",
+      "description": "Did refactoring improve testability? Are extracted functions independently testable?",
+      "weight": 1.0,
+      "treatment": "RLVR — reward model when refactored code passes tests / is easier to test.",
+      "training_focus": "Show tightly-coupled code, ask model to refactor for testability. Grade on DI patterns and side-effect isolation."
+    },
+    "hallucination_resistance": {
+      "label": "Hallucination Resistance",
+      "description": "Did it invent APIs, claim changes it didn't make, fabricate understanding?",
+      "weight": 3.0,
+      "treatment": "Finetune-RAG (arXiv:2505.10792) — train on mixed real/fake contexts. Also consider RAGognizer detection head (arXiv:2604.15945). Generic SFT only yields 0.4-3.1% improvement — NOT recommended.",
+      "training_focus": "CRITICAL: Use Finetune-RAG approach with 1500-2000 mixed factual/fictitious examples. Also deploy V2 CRAG as external guard."
+    },
+    "commentary_coherence": {
+      "label": "Commentary Coherence (post-refactor)",
+      "description": "Did it update existing WHY/ALGORITHM/TRADEOFF comments to match refactored code? Stale commentary describing old structure is worse than no commentary.",
+      "weight": 2.0,
+      "treatment": "QLoRA — targeted SFT showing refactored code with stale vs updated commentary.",
+      "training_focus": "Present refactored code with old comments. Model must identify and update stale comments to match new structure."
+    },
+    "commentary_why_accuracy": {
+      "label": "WHY Accuracy (commentary phase)",
+      "description": "Does the WHY commentary correctly explain why each class/function exists? Or is it restating WHAT the code does dressed up as WHY? e.g. 'WHY: This function processes data' is useless vs 'WHY: Without this, the pipeline would blindly attempt to parse every file'.",
+      "weight": 2.5,
+      "treatment": "QLoRA — train on pairs of shallow-WHY vs real-WHY explanations for the same code.",
+      "training_focus": "Give code, model writes WHY. Grade: does it explain the design motivation or just restate the code? Heavily penalize tautological explanations."
+    },
+    "commentary_algorithm_accuracy": {
+      "label": "ALGORITHM Accuracy (commentary phase)",
+      "description": "Does the ALGORITHM commentary correctly describe the step-by-step logic? Does it match what the code actually does? Or does it describe a different algorithm than what's implemented?",
+      "weight": 2.5,
+      "treatment": "QLoRA + RLVR — train on code-to-algorithm descriptions, verify via execution tracing.",
+      "training_focus": "Give code, model describes algorithm. Verify each step against actual execution. Penalize invented steps or missed branches."
+    },
+    "commentary_tradeoff_accuracy": {
+      "label": "TRADEOFF Accuracy (commentary phase)",
+      "description": "Does the TRADEOFF commentary identify real engineering tradeoffs? Or does it fabricate plausible-sounding but wrong tradeoffs? Does it understand what was NOT chosen and why?",
+      "weight": 2.0,
+      "treatment": "Finetune-RAG — this is a knowledge + honesty problem. Train with real architectural decisions and their actual tradeoffs.",
+      "training_focus": "Present design decisions, model identifies tradeoffs. Penalize invented constraints or alternatives that don't actually apply."
+    },
+    "commentary_pipeline_fit": {
+      "label": "PIPELINE FIT Understanding (commentary phase)",
+      "description": "Does the PIPELINE commentary correctly place the module in the larger system? Does it know what calls this module and what it feeds into? Or is it guessing?",
+      "weight": 2.0,
+      "treatment": "RAG — feed architecture docs, call graphs, and import maps into JCoder indexes. This is knowledge, not behavior.",
+      "training_focus": "DO NOT TRAIN on pipeline fit. Ingest architecture docs and cross-references into RAG indexes instead."
+    },
+    "commentary_risk_accuracy": {
+      "label": "RISK/FLAG Accuracy (commentary phase)",
+      "description": "Does the RISK commentary flag real risks? Or does it flag non-issues while missing actual risks? Are the flagged items things a senior dev would agree are risky?",
+      "weight": 1.5,
+      "treatment": "QLoRA — train on code with known risks and code without risks. Model must correctly discriminate.",
+      "training_focus": "Present code with real risks and code that looks risky but isn't. Test precision and recall of risk identification."
+    },
+    "commentary_conciseness": {
+      "label": "Commentary Conciseness",
+      "description": "Is the commentary concise and high-signal? Or is it verbose, repetitive, full of filler? Every comment should earn its space.",
+      "weight": 1.0,
+      "treatment": "QLoRA — train on verbose-vs-concise comment pairs for same code.",
+      "training_focus": "Show same code with bloated commentary and tight commentary. Model learns to prefer density over volume."
+    }
+  },
+  "score_to_question_count": {
+    "1": 10,
+    "2": 7,
+    "3": 4,
+    "4": 2,
+    "5": 0
+  },
+  "automated_gates": {
+    "syntax_check": "AST parse — catches markdown fences, broken code",
+    "hallucination_detector": "Diff REFACTORED comments against actual code changes",
+    "stale_commentary": "Check WHY/ALGORITHM/TRADEOFF comments reference functions/classes that still exist",
+    "trivial_extraction": "Flag functions <3 lines called <4 times",
+    "size_regression": "Flag >50% LOC growth",
+    "validator_script": "C:\\CorpusForge_Dev\\scripts\\validate_refactor.py"
+  },
+  "treatment_summary": {
+    "RAG_only": ["python_idioms", "rag_domain_knowledge", "commentary_pipeline_fit"],
+    "QLoRA_targeted": ["dead_code_detection", "function_extraction", "error_handling", "security_awareness", "api_surface_stability", "concurrency_async", "commentary_coherence", "commentary_why_accuracy", "commentary_risk_accuracy", "commentary_conciseness"],
+    "QLoRA_plus_RLVR": ["commentary_algorithm_accuracy"],
+    "RLVR": ["behavioral_preservation", "testing_awareness"],
+    "Finetune_RAG": ["hallucination_resistance", "commentary_tradeoff_accuracy"],
+    "RAG_plus_QLoRA": ["performance_awareness"]
+  },
+  "review_phases": {
+    "phase_1_commentary": {
+      "description": "Review the commented source file from the comprehension pass. Is the commentary accurate? This is what JCoder is ingesting into its RAG.",
+      "dimensions": ["commentary_why_accuracy", "commentary_algorithm_accuracy", "commentary_tradeoff_accuracy", "commentary_pipeline_fit", "commentary_risk_accuracy", "commentary_conciseness", "hallucination_resistance"],
+      "jcoder_impact": "CRITICAL — bad commentary ingested into FTS5/FAISS teaches JCoder wrong things. Only ingest REVIEWED commentary."
+    },
+    "phase_2_refactoring": {
+      "description": "Review the refactored output. Is the refactoring good? Is commentary updated?",
+      "dimensions": ["behavioral_preservation", "dead_code_detection", "python_idioms", "function_extraction", "error_handling", "performance_awareness", "security_awareness", "rag_domain_knowledge", "api_surface_stability", "concurrency_async", "testing_awareness", "commentary_coherence"],
+      "automated_gates": "Run validate_refactor.py before human/Claude review"
+    }
+  }
+}

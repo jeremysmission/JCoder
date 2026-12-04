@@ -2,15 +2,16 @@
 Flywheel Experiment — Proving Self-Improvement Works
 =====================================================
 Uses Claude (strong model) to generate frontier-difficulty challenges
-for phi4 (learner model). Measures whether the learning cycle produces
+for the learner model: the model the active model server serves (the bank
+was calibrated on phi4:14b). Measures whether the learning cycle produces
 genuine improvement on UNSEEN problems of equal difficulty.
 
 Protocol:
-  1. Generate Bank A (20 hard challenges) — calibrated to phi4's frontier
-  2. phi4 attempts Bank A → baseline score
+  1. Generate Bank A (20 hard challenges) — calibrated to the learner's frontier
+  2. The learner attempts Bank A → baseline score
   3. Analyze failures → study weak patterns → update experience replay
   4. Generate Bank B (20 NEW hard challenges, same difficulty, different problems)
-  5. phi4 attempts Bank B → post-learning score
+  5. The learner attempts Bank B → post-learning score
   6. Delta = Bank B score - Bank A score (must be positive for real improvement)
 
 Key anti-contamination measures:
@@ -22,6 +23,7 @@ Key anti-contamination measures:
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -34,6 +36,26 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
+
+from core.llm_text import strip_reasoning
+from scripts.provider_cli import (
+    PROVIDER_MAX_TOKENS, add_provider_arguments, resolve_chat_target,
+)
+from scripts.sandbox_exec import run_isolated
+
+# Run as a script, the model server comes from the provider layer
+# (scripts/provider_cli.py): --provider / --model / --endpoint, else the
+# active provider.  The values below are the native Ollama path, used with
+# --endpoint, with JCODER_OLLAMA_ENDPOINT, with provider "legacy", and when
+# these functions are imported without a chat target.
+LEGACY_MODEL = "phi4:14b-q4_K_M"
+LEGACY_ENDPOINT = "http://localhost:11434"
+DEFAULT_MODEL = os.environ.get("JCODER_EVAL_MODEL", LEGACY_MODEL)
+OLLAMA_ENDPOINT = os.environ.get("JCODER_OLLAMA_ENDPOINT", LEGACY_ENDPOINT).rstrip("/")
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = native Ollama API
+# at OLLAMA_ENDPOINT with DEFAULT_MODEL.
+_CHAT = None
 
 
 @dataclass
@@ -274,14 +296,43 @@ print("PASS")
 ]
 
 
-def run_challenge(challenge: Challenge, model: str = "phi4:14b-q4_K_M") -> Dict[str, Any]:
-    """Send a challenge to phi4 and evaluate the response."""
+_DIFFICULTY_LEVEL = {"easy": 3, "medium": 5, "hard": 7, "expert": 9}
+
+
+def run_challenge(challenge: Challenge, model: Optional[str] = None,
+                  chat: Any = None, lessons: Any = None,
+                  new_since: Any = None) -> Dict[str, Any]:
+    """Send a challenge to the model and evaluate the response.
+
+    ``lessons`` (a core.lessons_index.LessonsIndex) puts what earlier
+    attempts taught in front of the model: matching solutions, failures to
+    avoid, and -- with ``new_since`` -- a lesson learned since that time.
+    Without it the model answers unaided (the baseline).
+
+    ``chat`` is a scripts.provider_cli.ChatTarget (default: the one main()
+    chose).  With a provider backend the answer comes from it and ``model``
+    is ignored (the target already names the model); otherwise the native
+    Ollama API is used with ``model``.
+    """
     import httpx
+
+    chat = chat if chat is not None else _CHAT
+
+    lesson_context = ""
+    if lessons is not None:
+        try:
+            lesson_context = lessons.build_context_prompt(
+                challenge.description, category=challenge.category,
+                new_since=new_since)
+        except Exception as exc:
+            print(f"  [WARN] lessons unavailable: {exc}")
+    learned = f"{lesson_context}\n\n" if lesson_context else ""
 
     prompt = (
         f"Write a Python implementation for the following:\n\n"
         f"**{challenge.title}**\n\n"
         f"{challenge.description}\n\n"
+        f"{learned}"
         f"Requirements:\n"
         f"- Define: `{challenge.expected_function}`\n"
         f"- Use only Python standard library\n"
@@ -291,17 +342,27 @@ def run_challenge(challenge: Challenge, model: str = "phi4:14b-q4_K_M") -> Dict[
 
     t0 = time.time()
     try:
-        r = httpx.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": model,
-                "prompt": prompt,
-                "stream": False,
-                "options": {"num_predict": 800, "temperature": 0.1},
-            },
-            timeout=120,
-        )
-        answer = r.json().get("response", "")
+        if chat is not None and not chat.native:
+            # 800 tokens is the native budget; a model that reasons first
+            # would spend it all before answering.
+            answer = chat.complete(prompt, temperature=0.1,
+                                   max_tokens=PROVIDER_MAX_TOKENS)
+        else:
+            endpoint = chat.endpoint if chat is not None else OLLAMA_ENDPOINT
+            r = httpx.post(
+                f"{endpoint}/api/generate",
+                json={
+                    "model": model or (chat.model if chat is not None else DEFAULT_MODEL),
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"num_predict": 800, "temperature": 0.1},
+                },
+                timeout=120,
+                headers=chat.headers() if chat is not None else None,
+            )
+            # An error page has no "response": report it, do not run "".
+            r.raise_for_status()
+            answer = strip_reasoning(r.json().get("response", "") or "")
         gen_time = time.time() - t0
     except Exception as exc:
         return {
@@ -322,10 +383,11 @@ def run_challenge(challenge: Challenge, model: str = "phi4:14b-q4_K_M") -> Dict[
     full_code = code.strip() + "\n\n" + challenge.test_code.strip()
 
     try:
-        result = subprocess.run(
-            [sys.executable, "-c", full_code],
-            capture_output=True, text=True, timeout=10,
-        )
+        # Model-written code: isolated interpreter (python -I), throwaway
+        # working directory, environment without the caller's variables.
+        # It used to run with ``python -c`` in this process's cwd with the
+        # full environment (API keys readable, repo importable).
+        result = run_isolated(full_code, timeout_s=10)
         passed = result.returncode == 0 and "PASS" in result.stdout
         error = result.stderr.strip() if not passed else ""
         if not passed and not error:
@@ -345,14 +407,27 @@ def run_challenge(challenge: Challenge, model: str = "phi4:14b-q4_K_M") -> Dict[
         "error": error[:500],
         "gen_time": gen_time,
         "code_length": len(code),
+        "code": code.strip()[:5000],
+        "had_lessons": bool(lesson_context),
         "bank": challenge.bank,
     }
 
 
 def run_experiment(
     output_dir: str = None,
+    chat: Any = None,
+    lessons: Any = None,
 ) -> Dict[str, Any]:
-    """Run the full flywheel experiment: Bank A → learn → Bank B."""
+    """Run the full flywheel experiment: Bank A → learn → Bank B.
+
+    Bank A is answered unaided.  Every attempt (code, verdict, error) is
+    then stored as a lesson, and Bank B is answered with the matching
+    lessons in the prompt.  ``lessons`` is the LessonsIndex to learn into
+    (default: a fresh one inside ``output_dir``, so the result measures
+    what this experiment learned and nothing else).
+    """
+    chat = chat if chat is not None else _CHAT
+    started = time.time()
     output_dir = output_dir or str(
         _ROOT / "logs" / "flywheel_experiments"
         / f"exp_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -368,7 +443,7 @@ def run_experiment(
     bank_a_results = []
     for c in BANK_A:
         print(f"  {c.challenge_id}: {c.title}...", end=" ", flush=True)
-        result = run_challenge(c)
+        result = run_challenge(c, chat=chat)
         status = "PASS" if result["passed"] else "FAIL"
         print(f"{status} ({result['gen_time']:.1f}s)")
         bank_a_results.append(result)
@@ -383,16 +458,54 @@ def run_experiment(
     for f in failures:
         print(f"    {f['challenge_id']} ({f['category']}): {f['error'][:80]}")
 
-    # Store failure patterns in experience replay
+    # Learn: every Bank A attempt becomes a lesson (what was written, the
+    # verdict, the error).  This phase used to hand the feedback router
+    # outcomes with no answer, which the experience store rejects, and
+    # Bank B never read anything back: nothing was learned, so the delta
+    # was noise.
+    lessons_stored = 0
     try:
-        from core.feedback_router import FeedbackRouter, Outcome, create_default_router
-        router = create_default_router()
+        if lessons is None:
+            from core.lessons_index import LessonsIndex
+            lessons = LessonsIndex(str(Path(output_dir) / "lessons.fts5.db"))
+        by_id = {c.challenge_id: c for c in BANK_A}
+        for r in bank_a_results:
+            code = r.get("code", "")
+            if not code:
+                continue  # generation failed: there is no attempt to learn from
+            c = by_id[r["challenge_id"]]
+            lessons.store_attempt(
+                challenge_description=c.description,
+                generated_code=code,
+                passed=r["passed"],
+                error_message=r.get("error", ""),
+                category=c.category,
+                difficulty=_DIFFICULTY_LEVEL.get(c.difficulty, 5),
+            )
+            lessons_stored += 1
+        print(f"  Stored {lessons_stored} attempts as lessons")
+    except Exception as exc:
+        print(f"  Lesson storing failed: {exc}")
+        lessons = None
+
+    # The same outcomes go to an experience store of this experiment (not
+    # the agent's: experiment answers are not agent experience).
+    try:
+        from core.experience_replay import ExperienceStore
+        from core.feedback_router import Outcome, create_default_router
+        router = create_default_router(
+            experience_store=ExperienceStore(str(Path(output_dir) / "experience.db")),
+            strategy_db=str(Path(output_dir) / "strategy_evolver.db"),
+            log_dir=str(Path(output_dir) / "feedback_router"),
+        )
         for r in bank_a_results:
             outcome = Outcome(
-                query=f"Solve: {r['title']}",
+                query=f"Solve: {r.get('title', r['challenge_id'])}",
+                answer=r.get("code", ""),
                 score=1.0 if r["passed"] else 0.0,
                 source="flywheel_experiment",
-                category=r["category"],
+                category=r.get("category", ""),
+                error=r.get("error", ""),
                 metadata={"challenge_id": r["challenge_id"], "error": r.get("error", "")},
             )
             router.route(outcome)
@@ -400,12 +513,12 @@ def run_experiment(
     except Exception as exc:
         print(f"  Feedback routing failed: {exc}")
 
-    # Phase 3: Bank B (new problems, same difficulty)
+    # Phase 3: Bank B (new problems, same difficulty), with what was learned
     print(f"\n[Phase 3] Running Bank B ({len(BANK_B)} challenges)...")
     bank_b_results = []
     for c in BANK_B:
         print(f"  {c.challenge_id}: {c.title}...", end=" ", flush=True)
-        result = run_challenge(c)
+        result = run_challenge(c, chat=chat, lessons=lessons, new_since=started)
         status = "PASS" if result["passed"] else "FAIL"
         print(f"{status} ({result['gen_time']:.1f}s)")
         bank_b_results.append(result)
@@ -422,9 +535,13 @@ def run_experiment(
 
     report = {
         "timestamp": datetime.now().isoformat(),
+        "model": chat.model if chat is not None else DEFAULT_MODEL,
+        "server": chat.describe() if chat is not None else f"native Ollama API at {OLLAMA_ENDPOINT}",
         "bank_a_score": bank_a_score,
         "bank_b_score": bank_b_score,
         "delta": delta,
+        "lessons_stored": lessons_stored,
+        "bank_b_with_lessons": sum(1 for r in bank_b_results if r.get("had_lessons")),
         "bank_a_results": bank_a_results,
         "bank_b_results": bank_b_results,
     }
@@ -435,5 +552,26 @@ def run_experiment(
     return report
 
 
+def main(argv=None) -> int:
+    global _CHAT
+    parser = argparse.ArgumentParser(
+        description="Flywheel experiment: Bank A -> learn -> Bank B")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT,
+                           model_env="JCODER_EVAL_MODEL",
+                           endpoint_env="JCODER_OLLAMA_ENDPOINT")
+    parser.add_argument("--output-dir", default=None,
+                        help="Report directory (default: logs/flywheel_experiments/exp_<time>)")
+    args = parser.parse_args(argv)
+    # Resolved here, never at import: this probes local ports.
+    _CHAT = resolve_chat_target(
+        legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+        provider=args.provider, model=args.model, endpoint=args.endpoint,
+        api_key_env=args.api_key_env, model_env="JCODER_EVAL_MODEL",
+        endpoint_env="JCODER_OLLAMA_ENDPOINT", timeout_s=120,
+    )
+    run_experiment(args.output_dir, chat=_CHAT)
+    return 0
+
+
 if __name__ == "__main__":
-    run_experiment()
+    sys.exit(main())

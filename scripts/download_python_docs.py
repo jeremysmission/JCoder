@@ -7,8 +7,7 @@ code examples, compatible with corpus_pipeline.ingest_markdown_docs.
 
 Output: $JCODER_DATA\\clean_source\\python_docs\\
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     .venv\\Scripts\\python scripts\\download_python_docs.py
 """
 from __future__ import annotations
@@ -21,11 +20,11 @@ import tarfile
 import time
 from pathlib import Path
 
-from core.download_manager import DownloadManager
-
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
+
+from core.download_manager import DownloadManager
 
 # Wrap stdout for Windows Unicode safety
 if sys.platform == "win32":
@@ -108,7 +107,19 @@ def _extract_archive(archive_path: Path) -> Path:
                 if ".." in member.name or member.name.startswith("/"):
                     continue
                 members.append(member)
-            tar.extractall(path=extract_dir, members=members)
+            if hasattr(tarfile, "data_filter"):
+                # The name check above does not cover absolute drive paths
+                # (C:\...), links that point outside the destination or
+                # special files; the "data" filter refuses all of them.
+                tar.extractall(path=extract_dir, members=members, filter="data")
+            else:
+                # Python without extraction filters (before 3.10.12 / 3.11.4):
+                # plain files and directories with relative names only.
+                members = [m for m in members
+                           if (m.isfile() or m.isdir())
+                           and not os.path.isabs(m.name)
+                           and not os.path.splitdrive(m.name)[0]]
+                tar.extractall(path=extract_dir, members=members)
 
         txt_count = sum(1 for _ in extract_dir.rglob("*.txt"))
         print(f"[OK] Extracted {txt_count} .txt files")

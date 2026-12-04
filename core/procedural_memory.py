@@ -1,8 +1,28 @@
+"""
+Procedural memory
+-----------------
+Remembers, per situation ("state"), which procedure ("action") was tried
+and how it turned out, so the next time the same situation comes up the
+agent can see what worked and what did not.
+
+One row per (state, action): doing the same thing again in the same state
+replaces the row, so the newest outcome is the one on record.  Every row
+carries the time it was written; ``recall`` returns newest first,
+``recall_ranked`` prefers what worked and, between equals, what is recent
+(core/recency.py), and ``recent(since=...)`` lists what is new.
+"""
+
+import hashlib
 import json
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Any, Dict, List, Optional
+
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, is_since
+from core.sqlite_owner import ClosingConnection
 
 
 @dataclass
@@ -12,18 +32,30 @@ class ProceduralExperience:
     outcome: str
     success: bool
     metadata: Dict[str, object] = field(default_factory=dict)
+    timestamp: float = 0.0  # epoch seconds; filled in when read back
 
 
 class ProceduralMemory:
     """Stores action/outcome pairs keyed by state hash for PRAXIS-style recall."""
 
-    def __init__(self, db_path: str = "_procedural_memory/memory.db"):
+    # A failure counts for this much of a success when ranking procedures.
+    FAILURE_SCORE = 0.5
+
+    def __init__(
+        self,
+        db_path: str = "_procedural_memory/memory.db",
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
+    ):
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._path))
+        return sqlite3.connect(str(self._path), factory=ClosingConnection)
 
     def _init_db(self):
         with self._connect() as conn:
@@ -42,13 +74,27 @@ class ProceduralMemory:
             )
             conn.commit()
 
+    @staticmethod
+    def state_key(text: str) -> str:
+        """Key for a situation described in words (a task, a question).
+
+        Case and spacing do not matter, so the same task typed twice lands
+        on the same key and its earlier outcomes can be found again.
+        """
+        normalized = " ".join((text or "").lower().split())
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
     def store(self, experience: ProceduralExperience) -> None:
+        # The time is written here, with sub-second precision: the column
+        # default has whole seconds only, which left "newest first"
+        # undefined for rows stored within the same second.
+        stamp = experience.timestamp or time.time()
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO experiences
-                (state_hash, action, outcome, success, metadata_json)
-                VALUES (?, ?, ?, ?, ?)
+                (state_hash, action, outcome, success, metadata_json, timestamp)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     experience.state_hash,
@@ -56,36 +102,77 @@ class ProceduralMemory:
                     experience.outcome,
                     1 if experience.success else 0,
                     json.dumps(experience.metadata),
+                    stamp,
                 ),
             )
             conn.commit()
 
-    def recall(self, state_hash: str, max_results: int = 5) -> List[ProceduralExperience]:
+    def recall(self, state_hash: str, max_results: int = 5,
+               since: Any = None) -> List[ProceduralExperience]:
+        """What was tried in this state, newest first.
+
+        ``since`` (epoch seconds or ISO time) keeps only what was stored
+        at or after that time.
+        """
         with self._connect() as conn:
-            cur = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT action, outcome, success, metadata_json
+                SELECT state_hash, action, outcome, success, metadata_json,
+                       timestamp, rowid
                 FROM experiences
                 WHERE state_hash = ?
-                ORDER BY timestamp DESC
-                LIMIT ?
                 """,
-                (state_hash, max_results),
-            )
-            rows = cur.fetchall()
-        results: List[ProceduralExperience] = []
+                (state_hash,),
+            ).fetchall()
+        return self._newest(rows, since)[:max(0, max_results)]
+
+    def recall_ranked(self, state_hash: str, max_results: int = 5,
+                      now: Optional[float] = None) -> List[ProceduralExperience]:
+        """What was tried in this state, most useful first.
+
+        A procedure that worked outranks one that failed; recency then
+        scales the score, so of two that worked the recent one comes first,
+        while an old success still beats a fresh failure.
+        """
+        found = self.recall(state_hash, max_results=10_000)
+        ranked = self.recency.rerank(
+            found,
+            score_of=lambda e: 1.0 if e.success else self.FAILURE_SCORE,
+            time_of=lambda e: e.timestamp or None,
+            now=now,
+        )
+        return [exp for _score, exp in ranked[:max(0, max_results)]]
+
+    def recent(self, since: Any = None,
+               limit: int = 20) -> List[ProceduralExperience]:
+        """Newest entries across all states: the "what is new" view."""
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT state_hash, action, outcome, success, metadata_json, "
+                "timestamp, rowid FROM experiences"
+            ).fetchall()
+        return self._newest(rows, since)[:limit]
+
+    @staticmethod
+    def _newest(rows, since: Any) -> List[ProceduralExperience]:
+        """Rows as experiences, newest first (time, then insertion order)."""
+        dated = []
         for row in rows:
-            metadata = json.loads(row[3]) if row[3] else {}
-            results.append(
-                ProceduralExperience(
-                    state_hash=state_hash,
-                    action=row[0],
-                    outcome=row[1],
-                    success=bool(row[2]),
-                    metadata=metadata,
-                )
-            )
-        return results
+            stamp = _recency.parse_timestamp(row[5]) or 0.0
+            if not is_since(stamp or None, since):
+                continue
+            dated.append((stamp, row[6], ProceduralExperience(
+                state_hash=row[0],
+                action=row[1],
+                outcome=row[2],
+                success=bool(row[3]),
+                metadata=json.loads(row[4]) if row[4] else {},
+                timestamp=stamp,
+            )))
+        dated.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        return [exp for _stamp, _rowid, exp in dated]
 
     MAX_ENTRIES = 10_000
 

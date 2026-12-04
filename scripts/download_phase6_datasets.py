@@ -11,11 +11,13 @@ Categories (in priority order):
   D. Coding Instruction (large scale)
   E. Project Structure & DevOps
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     .venv\\Scripts\\python scripts\\download_phase6_datasets.py
     .venv\\Scripts\\python scripts\\download_phase6_datasets.py --category A
     .venv\\Scripts\\python scripts\\download_phase6_datasets.py --only swesmith_traj,openhands_traj
+
+LiveCodeBench is loaded through a loader script (Python code from the dataset
+repository, run locally). It is skipped unless JCODER_ALLOW_REMOTE_DATASET_CODE=1.
 """
 
 import argparse
@@ -916,6 +918,19 @@ def process_verifiable_coding():
         "verifiable_coding.fts5.db",
         "verifiable_coding", "vcod", build_text)
 
+REMOTE_DATASET_CODE_ENV = "JCODER_ALLOW_REMOTE_DATASET_CODE"
+SKIPPED_REMOTE_CODE = "SKIPPED (remote dataset code not allowed)"
+
+
+def remote_dataset_code_allowed() -> bool:
+    """True only when the user opted in to running a dataset's loader script.
+
+    ``load_dataset(..., trust_remote_code=True)`` downloads a Python file
+    from the dataset repository and executes it on this machine.
+    """
+    return os.environ.get(REMOTE_DATASET_CODE_ENV, "").strip() == "1"
+
+
 def process_livecodebench():
     """LiveCodeBench: contamination-free recent coding problems.
     Uses datasets library in streaming mode to avoid Windows WinError 32
@@ -925,6 +940,13 @@ def process_livecodebench():
     if db_path.exists() and db_path.stat().st_size > 50_000:
         print(f"  [OK] {db_name} already exists ({db_path.stat().st_size/1e6:.1f} MB)")
         return True
+    if not remote_dataset_code_allowed():
+        print("  [SKIP] livecodebench/code_generation_lite is loaded through a loader "
+              "script: the datasets library would download that Python file from the "
+              "Hub and run it on this machine (trust_remote_code).")
+        print(f"         Not done by default. Set {REMOTE_DATASET_CODE_ENV}=1 to allow it "
+              "for this run, after reviewing the dataset repository.")
+        return SKIPPED_REMOTE_CODE
     try:
         from datasets import load_dataset
     except ImportError:
@@ -932,6 +954,7 @@ def process_livecodebench():
         return False
     print("  Downloading via datasets library (streaming mode)...")
     try:
+        # Reached only with JCODER_ALLOW_REMOTE_DATASET_CODE=1 (see above).
         ds = load_dataset("livecodebench/code_generation_lite",
                           version_tag="release_v5", split="test",
                           trust_remote_code=True, streaming=True)
@@ -979,8 +1002,9 @@ def process_multi_swe_bench():
         return False
     print("  Downloading via datasets library (streaming, JSONL format)...")
     try:
+        # Plain JSONL files: no loader script, so no remote code is trusted.
         ds = load_dataset("ByteDance-Seed/Multi-SWE-bench", split="train",
-                          trust_remote_code=True, streaming=True)
+                          streaming=True)
     except Exception as exc:
         print(f"  [FAIL] Could not load dataset: {exc}")
         return False
@@ -1158,7 +1182,8 @@ def main():
         print(f"\n--- {desc} ---")
         try:
             ok = fn()
-            results[key] = "OK" if ok else "FAIL"
+            # A processor may return a status text (a deliberate skip).
+            results[key] = ok if isinstance(ok, str) else ("OK" if ok else "FAIL")
         except Exception as exc:
             results[key] = f"FAIL: {exc}"
             print(f"  [FAIL] {exc}")

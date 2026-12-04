@@ -12,22 +12,36 @@ except it's searchable by meaning (vectors) and by keywords (FTS5).
 Works in two modes:
   - Full mode: vector + keyword hybrid search (requires embedding server)
   - Fallback mode: keyword-only search (works offline without any server)
+
+Newer knowledge is favoured (core/recency.py): a search scales each hit's
+match by how recently it was learned or last confirmed, so a fresh finding
+comes before an equally good old one -- and a clearly better old one still
+comes first.  ``recent(since=...)`` lists what was learned since a time.
 """
 
 import json
 import logging
 import os
+import shutil
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from agent.core import AgentResult
+from core import recency as _recency
 from core.config import StorageConfig
 from core.embedding_engine import EmbeddingEngine
 from core.index_engine import IndexEngine
+from agent.memory_recency import (
+    entry_time as _entry_time,
+    newest_first_per_task as _newest_first_per_task,
+    recent_entries,
+)
+from core.learning_recency import RecencyPolicy, describe_time, is_since
 
 log = logging.getLogger(__name__)
 
@@ -61,11 +75,19 @@ class AgentMemory:
         index_name: str = "agent_memory",
         dimension: int = 768,
         knowledge_dir: str = "data/agent_knowledge",
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
         self._embedder = embedding_engine
         self._index_name = index_name
         self._knowledge_dir = knowledge_dir
         self._sparse_only = embedding_engine is None
+        # Recency is a bias on the search ranking, never a filter
+        # (strength 0 = off).  The agent sets it from agent.yaml through
+        # ``recency = RecencyPolicy(...)`` after the memory is built.
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
 
         storage = StorageConfig(data_dir=os.path.dirname(index_dir), index_dir=index_dir)
         self._index = IndexEngine(
@@ -90,10 +112,23 @@ class AgentMemory:
             # FTS5-only: load metadata and rebuild keyword index
             try:
                 with open(meta_path, "r", encoding="utf-8") as f:
-                    self._index.metadata = json.load(f)
+                    loaded = json.load(f)
+                if not isinstance(loaded, list):
+                    raise ValueError("memory metadata is not a JSON list")
+                self._index.metadata = loaded
                 self._index._db_path = os.path.join(index_dir, index_name + ".fts5.db")
                 self._index._build_fts5()
                 log.info("[OK] Loaded agent memory (FTS5-only): %d entries", self._index.count)
+            except ValueError as exc:
+                # Unreadable metadata: keep a copy, because the next save
+                # writes the (now empty) memory over this file.
+                backup = f"{meta_path}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+                try:
+                    shutil.copy2(meta_path, backup)
+                    log.warning("[WARN] Corrupt agent memory (%s); copy kept at %s",
+                                exc, backup)
+                except OSError:
+                    log.warning("[WARN] Failed to load FTS5 memory: %s", exc)
             except Exception as exc:
                 log.warning("[WARN] Failed to load FTS5 memory: %s", exc)
 
@@ -127,6 +162,7 @@ class AgentMemory:
                         existing = self._index.metadata[idx]
                         log.info("[WARN] Skipping duplicate (score=%.3f) of entry %s",
                                  score, existing.get("id", "?"))
+                        self._confirm(existing)
                         return MemoryEntry(
                             id=existing["id"],
                             content=existing.get("content", ""),
@@ -136,6 +172,24 @@ class AgentMemory:
                             timestamp=existing.get("timestamp", ""),
                             tokens_used=existing.get("tokens_used", 0),
                         )
+
+        # Keyword-only mode has no vectors to compare, and used to store the
+        # same text again every time the same task was run.  The identical
+        # text is one memory: it is confirmed (its time refreshed) instead.
+        if self._embedder is None:
+            stripped = content.strip()
+            for existing in self._index.metadata:
+                if existing.get("content", "") == stripped:
+                    self._confirm(existing)
+                    return MemoryEntry(
+                        id=existing.get("id", ""),
+                        content=stripped,
+                        source_task=existing.get("source_task", ""),
+                        tags=existing.get("tags", []),
+                        confidence=existing.get("confidence", 1.0),
+                        timestamp=existing.get("timestamp", ""),
+                        tokens_used=existing.get("tokens_used", 0),
+                    )
 
         entry = MemoryEntry(
             id=str(uuid.uuid4()),
@@ -198,20 +252,32 @@ class AgentMemory:
             tokens_used=tokens_used,
         )
 
-    def search(self, query: str, top_k: int = 5) -> List[Dict]:
+    def search(self, query: str, top_k: int = 5, since: Any = None,
+               now: Optional[float] = None) -> List[Dict]:
         """Search the agent's memory for relevant past knowledge.
 
         Returns list of dicts with keys:
-          content, source_task, tags, confidence, score, timestamp
+          id, content, source_task, tags, confidence, score, timestamp,
+          relevance, learned, superseded
+
+        ``relevance`` is the match alone; ``score`` is the match scaled by
+        recency and is what the results are ordered by.  ``timestamp`` is
+        when the entry was learned or last confirmed and ``learned`` the
+        same as a readable date.  Entries about the same task come newest
+        first, the older ones marked ``superseded``.  ``since`` (epoch
+        seconds or ISO time) keeps only entries from that time on.
         """
-        if self._index.count == 0:
+        if self._index.count == 0 or top_k <= 0:
             return []
 
+        # More than asked for: recency can lift a hit from further down
+        # the match ranking into the returned ones.
+        pool = top_k if not self.recency.enabled else max(top_k * 4, 20)
         if self._embedder is not None:
             query_vec = self._embedder.embed_single(query)
-            raw = self._index.hybrid_search(query_vec, query, k=top_k)
+            raw = self._index.hybrid_search(query_vec, query, k=pool)
         else:
-            raw = self._index.search_keywords(query, k=top_k)
+            raw = self._index.search_keywords(query, k=pool)
 
         results = []
         for item in raw:
@@ -228,15 +294,33 @@ class AgentMemory:
                     continue
                 meta = self._index.metadata[idx]
 
+            stamp = _entry_time(meta)
+            if not is_since(stamp, since):
+                continue
             results.append({
+                "id": meta.get("id", ""),
                 "content": meta.get("content", ""),
                 "source_task": meta.get("source_task", ""),
                 "tags": meta.get("tags", []),
                 "confidence": meta.get("confidence", 1.0),
-                "score": score,
-                "timestamp": meta.get("timestamp", ""),
+                "relevance": score,
+                "score": self.recency.blend(score, stamp, now),
+                "timestamp": stamp or "",
+                "learned": describe_time(stamp, now),
+                "superseded": False,
             })
-        return results
+        # Stable: hits the blend cannot separate keep the match order.
+        results.sort(key=lambda r: r["score"], reverse=True)
+        return _newest_first_per_task(results)[:top_k]
+
+    def recent(self, since: Any = None, limit: int = 10) -> List[Dict]:
+        """What was learned (or confirmed) lately, newest first.
+
+        ``since`` (epoch seconds or ISO time) keeps only entries from that
+        time on -- what is new since the last cycle.  Same keys as
+        ``search`` without the scores.
+        """
+        return recent_entries(self._index.metadata, since, limit)
 
     def forget(self, entry_id: str) -> bool:
         """Remove a specific memory entry by ID.
@@ -327,14 +411,32 @@ class AgentMemory:
 
     # -- Internal helpers --------------------------------------------------
 
+    def _confirm(self, meta: Dict) -> None:
+        """Note that a stored memory was just learned again.
+
+        The entry keeps its original ``timestamp``; ``last_confirmed``
+        takes the current time, and that is what recency goes by -- a
+        lesson re-learned today is current, however long ago it was first
+        written down.
+        """
+        meta["last_confirmed"] = datetime.now(timezone.utc).isoformat()
+        try:
+            self._save()
+        except Exception as exc:
+            log.warning("[WARN] Could not save memory confirmation: %s", exc)
+
     def _save(self):
         """Persist index to disk."""
         if self._sparse_only:
             # FTS5-only: save metadata JSON and rebuild FTS5 DB
             idx_dir = self._index.storage.index_dir
             meta_path = os.path.join(idx_dir, self._index_name + ".meta.json")
-            with open(meta_path, "w", encoding="utf-8") as f:
+            # Write beside the file, then swap: a crash mid-write must not
+            # leave a truncated file that loads as "no memories".
+            tmp_path = meta_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self._index.metadata, f, ensure_ascii=False)
+            os.replace(tmp_path, meta_path)
             self._index._db_path = os.path.join(idx_dir, self._index_name + ".fts5.db")
             self._index._build_fts5()
         else:

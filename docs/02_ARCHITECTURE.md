@@ -1,5 +1,11 @@
 # JCoder Architecture
 
+> **Status, 2026-12-02.** This describes the March 2026 design. Since then
+> model serving moved behind a provider layer: every component resolves its
+> chat model from `config/providers.yaml` (see [PROVIDERS.md](PROVIDERS.md)),
+> so the vLLM- and Ollama-specific serving details below are historical.
+> The retrieval, ingestion and agent sections still match the code.
+
 Document: 02_ARCHITECTURE.md
 Version: RevB (2026-03-07)
 Status: Mixed -- sections marked IMPLEMENTED or ROADMAP

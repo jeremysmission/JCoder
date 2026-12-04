@@ -13,7 +13,13 @@ few-shot examples because they're from YOUR codebase, YOUR
 query patterns, and YOUR preferred answer style.
 
 Storage: SQLite (consistent with other JCoder modules).
-Retrieval: Keyword overlap scoring (fast, no embedding needed).
+Retrieval: Keyword overlap scoring (fast, no embedding needed), blended
+with recency (core/recency.py) so that what was learned lately surfaces
+first without hiding older experience.
+
+Failures are kept too (``store(..., negative=True)``), but apart: they are
+never handed out as "successful" examples, only on request
+(``include_failures=True``) and in the "what is new" list (``recent``).
 """
 
 from __future__ import annotations
@@ -24,7 +30,20 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, describe_time, is_since
+from core.sqlite_owner import ClosingConnection
+
+SUCCESS = "success"
+FAILURE = "failure"
+# Answers stored as failures before the ``outcome`` column existed.
+_LEGACY_FAILURE_PREFIXES = ("[BAD]", "[FAIL]")
+_COLUMNS = (
+    "exp_id, query, answer, source_files_json, confidence, timestamp, "
+    "use_count, keywords, q_value, pass_count, fail_count, p2value, outcome"
+)
 
 
 @dataclass
@@ -41,6 +60,13 @@ class Experience:
     pass_count: int = 0
     fail_count: int = 0
     p2value: float = 0.0
+    outcome: str = SUCCESS   # "success" | "failure"
+    score: float = 0.0       # relevance blended with recency, set by retrieve()
+    superseded: int = 0      # older experiences for the same question, hidden
+
+    @property
+    def is_failure(self) -> bool:
+        return self.outcome == FAILURE
 
 
 class ExperienceStore:
@@ -63,6 +89,9 @@ class ExperienceStore:
         q_value_weight: float = 0.3,
         p2value_alpha: float = 0.5,
         near_miss_boost: float = 1.3,
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,10 +100,13 @@ class ExperienceStore:
         self.q_value_weight = q_value_weight
         self.p2value_alpha = p2value_alpha
         self.near_miss_boost = near_miss_boost
+        # Recency is a bias on the ranking, never a filter (strength 0 = off).
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        return sqlite3.connect(str(self.db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -116,7 +148,12 @@ class ExperienceStore:
                 conn.execute(
                     "ALTER TABLE experiences ADD COLUMN p2value REAL DEFAULT 0.0"
                 )
-                conn.commit()
+            if "outcome" not in cols:
+                # NULL on rows written before the column existed: those are
+                # read as failures only when the answer carries an old
+                # "[BAD]" / "[FAIL]" marker (see _row_to_experience).
+                conn.execute("ALTER TABLE experiences ADD COLUMN outcome TEXT")
+            conn.commit()
 
     def compute_p2value(
         self,
@@ -145,18 +182,28 @@ class ExperienceStore:
 
     def store(self, exp_id: str, query: str, answer: str,
               source_files: List[str], confidence: float,
-              pass_count: int = 0, fail_count: int = 0) -> bool:
+              pass_count: int = 0, fail_count: int = 0,
+              negative: bool = False) -> bool:
         """
         Store an experience if it meets quality criteria.
         Returns True if stored, False if rejected.
+
+        ``negative=True`` records a failure (a task that went wrong, an
+        answer the user marked bad).  It skips the quality gate -- that gate
+        decides what is good enough to imitate -- and the entry is kept
+        apart from the examples: see ``retrieve(include_failures=True)``.
         """
-        if confidence < self.min_confidence:
-            return False
-        if len(answer.strip()) < 50:
-            return False
-        # Must contain some code-like content
-        if not re.search(r"[a-zA-Z_]\w*\(|def |class |import |return ", answer):
-            return False
+        if negative:
+            if not answer.strip():
+                return False
+        else:
+            if confidence < self.min_confidence:
+                return False
+            if len(answer.strip()) < 50:
+                return False
+            # Must contain some code-like content
+            if not re.search(r"[a-zA-Z_]\w*\(|def |class |import |return ", answer):
+                return False
 
         keywords = self._extract_keywords(query)
         p2value = self.compute_p2value(confidence, pass_count, fail_count)
@@ -175,21 +222,35 @@ class ExperienceStore:
                 INSERT OR REPLACE INTO experiences
                 (exp_id, query, answer, source_files_json, confidence,
                  timestamp, use_count, keywords, q_value,
-                 pass_count, fail_count, p2value)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0.0, ?, ?, ?)
+                 pass_count, fail_count, p2value, outcome)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0.0, ?, ?, ?, ?)
             """, (
                 exp_id, query, answer[:2000],
                 json.dumps(source_files),
                 confidence, time.time(), keywords,
                 pass_count, fail_count, p2value,
+                FAILURE if negative else SUCCESS,
             ))
             conn.commit()
         return True
 
-    def retrieve(self, query: str, top_k: int = 3) -> List[Experience]:
+    def retrieve(self, query: str, top_k: int = 3,
+                 include_failures: bool = False,
+                 since: Any = None,
+                 now: Optional[float] = None) -> List[Experience]:
         """
         Find the most relevant past experiences for a query.
-        Uses keyword overlap + confidence scoring.
+
+        Keyword overlap + quality give the relevance; recency then scales
+        it (``self.recency``), so a newer experience wins over an equally
+        relevant older one while a clearly more relevant old one still
+        comes first.  Several experiences for the same question count as
+        one: the newest is returned (``superseded`` says how many older
+        ones it replaces).
+
+        Failures are left out unless ``include_failures`` is set -- callers
+        use the result as examples to imitate.  ``since`` (epoch seconds or
+        ISO time) keeps only experiences stored at or after that time.
         """
         query_keywords = set(self._extract_keywords(query).split())
         if not query_keywords:
@@ -197,45 +258,61 @@ class ExperienceStore:
 
         with self._connect() as conn:
             cur = conn.execute(
-                "SELECT exp_id, query, answer, source_files_json, "
-                "confidence, timestamp, use_count, keywords, q_value, "
-                "pass_count, fail_count, p2value "
-                "FROM experiences ORDER BY p2value DESC, confidence DESC LIMIT 100"
+                f"SELECT {_COLUMNS} "
+                "FROM experiences ORDER BY p2value DESC, confidence DESC"
             )
+            # No LIMIT: the table is capped at MAX_EXPERIENCES, and cutting
+            # to the top rows by p2value before keyword scoring made every
+            # lower-ranked experience unreachable, however well it matched.
             rows = cur.fetchall()
 
-        # Score by keyword overlap + p2value
-        scored: List[Tuple[float, Experience]] = []
+        # Score by keyword overlap + p2value, then blend in recency
+        best: Dict[Tuple[str, str], Tuple[float, Experience]] = {}
         for row in rows:
             exp_keywords = set((row[7] or "").split())
             if not exp_keywords:
                 continue
             overlap = len(query_keywords & exp_keywords)
+            if overlap == 0:
+                # Quality alone clears the 0.1 threshold below (stored
+                # confidence is >= min_confidence), so require a shared
+                # keyword or unrelated experiences get injected as examples.
+                continue
+            exp = self._row_to_experience(row)
+            if exp.is_failure and not include_failures:
+                continue
+            if not is_since(exp.timestamp, since):
+                continue
             total = len(query_keywords | exp_keywords)
             jaccard = overlap / total if total > 0 else 0.0
-            p2v = row[11] or 0.0
             # Combine keyword match with p2value (replaces raw confidence)
-            quality = p2v if p2v > 0 else (row[4] or 0.0)
-            score = (
+            quality = exp.p2value if exp.p2value > 0 else exp.confidence
+            relevance = (
                 (1.0 - self.q_value_weight) * (0.6 * jaccard + 0.4 * quality)
-                + self.q_value_weight * max(0.0, min(1.0, row[8] or 0.0))
+                + self.q_value_weight * max(0.0, min(1.0, exp.q_value))
             )
+            if relevance <= 0.1:  # minimum relevance threshold
+                continue
+            exp.score = self.recency.blend(relevance, exp.timestamp, now)
 
-            if score > 0.1:  # minimum relevance threshold
-                exp = Experience(
-                    exp_id=row[0], query=row[1], answer=row[2],
-                    source_files=json.loads(row[3]) if row[3] else [],
-                    confidence=row[4] or 0.0,
-                    timestamp=row[5] or 0.0,
-                    use_count=row[6] or 0,
-                    q_value=row[8] or 0.0,
-                    pass_count=row[9] or 0,
-                    fail_count=row[10] or 0,
-                    p2value=p2v,
-                )
-                scored.append((score, exp))
+            # Same question (and same kind of outcome) stored more than
+            # once: the newest answer is the one to show.  Entries that
+            # carry test results are different measured solutions, not
+            # repeats, and keep competing on their P2Value.
+            if exp.pass_count + exp.fail_count > 0:
+                key = (exp.exp_id, "measured")
+            else:
+                key = (row[7] or "", exp.outcome)
+            held = best.get(key)
+            if held is None:
+                best[key] = (exp.score, exp)
+                continue
+            held_score, held_exp = held
+            newest = exp if exp.timestamp > held_exp.timestamp else held_exp
+            newest.superseded = held_exp.superseded + exp.superseded + 1
+            best[key] = (max(held_score, exp.score), newest)
 
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored = sorted(best.values(), key=lambda x: x[0], reverse=True)
         results = [exp for _, exp in scored[:top_k]]
 
         # Increment use counts
@@ -249,27 +326,73 @@ class ExperienceStore:
 
         return results
 
+    def recent(self, since: Any = None, limit: int = 10,
+               include_failures: bool = True) -> List[Experience]:
+        """What was stored lately, newest first: the "what is new" view.
+
+        ``since`` (epoch seconds or ISO time) keeps only what was stored at
+        or after that time; without it the newest ``limit`` are returned.
+        Unlike ``retrieve`` this lists failures too, so a self-improvement
+        cycle sees what newly went wrong as well as what newly worked.
+        """
+        if limit <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT {_COLUMNS} FROM experiences").fetchall()
+        # Sorted here, on the parsed time: old files may hold ISO text.
+        found = [
+            exp for exp in map(self._row_to_experience, rows)
+            if (include_failures or not exp.is_failure)
+            and is_since(exp.timestamp, since)
+        ]
+        found.sort(key=lambda e: e.timestamp, reverse=True)
+        return found[:limit]
+
     def format_as_examples(self, experiences: List[Experience],
                            max_chars: int = 2000) -> str:
         """Format experiences as few-shot examples for prompt injection."""
         if not experiences:
             return ""
 
-        parts = ["Here are examples of successful past interactions:\n"]
-        total = 0
+        def take(entries: List[Experience], render, room: int) -> List[str]:
+            shown: List[str] = []
+            for exp in entries:
+                text = render(exp)
+                if len(text) > room:
+                    break
+                shown.append(text)
+                room -= len(text)
+            return shown
 
-        for exp in experiences:
-            example = (
-                f"Q: {exp.query}\n"
-                f"A: {exp.answer[:500]}\n"
-                f"Sources: {', '.join(exp.source_files[:3])}\n"
+        # Failures must never read as something to imitate: own section.
+        good = take(
+            [e for e in experiences if not e.is_failure],
+            lambda e: (
+                f"Q: {e.query}\n"
+                f"A: {e.answer[:500]}\n"
+                f"Sources: {', '.join(e.source_files[:3])}\n"
+                f"Learned: {describe_time(e.timestamp)}\n"
                 f"---\n"
-            )
-            if total + len(example) > max_chars:
-                break
-            parts.append(example)
-            total += len(example)
-
+            ),
+            max_chars,
+        )
+        bad = take(
+            [e for e in experiences if e.is_failure],
+            lambda e: (
+                f"Q: {e.query}\n"
+                f"What went wrong: {e.answer[:300]}\n"
+                f"Seen: {describe_time(e.timestamp)}\n"
+                f"---\n"
+            ),
+            max_chars - sum(len(text) for text in good),
+        )
+        parts: List[str] = []
+        if good:
+            parts.append("Here are examples of successful past interactions:\n")
+            parts.extend(good)
+        if bad:
+            parts.append("These past attempts FAILED -- do not repeat them:\n")
+            parts.extend(bad)
         return "\n".join(parts)
 
     def stats(self) -> Dict:
@@ -278,7 +401,9 @@ class ExperienceStore:
             cur = conn.execute("""
                 SELECT COUNT(*), AVG(confidence), SUM(use_count),
                        AVG(use_count), AVG(q_value), AVG(p2value),
-                       SUM(CASE WHEN fail_count = 1 THEN 1 ELSE 0 END)
+                       SUM(CASE WHEN fail_count = 1 THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN outcome = 'failure' THEN 1 ELSE 0 END),
+                       MAX(timestamp)
                 FROM experiences
             """)
             row = cur.fetchone()
@@ -292,6 +417,8 @@ class ExperienceStore:
             "avg_q_value": round(row[4] or 0, 3),
             "avg_p2value": round(row[5] or 0, 3),
             "near_miss_count": row[6] or 0,
+            "failures": row[7] or 0,
+            "newest": row[8] or 0.0,
         }
 
     def update_q_value(self, exp_id: str, reward: float) -> None:
@@ -334,27 +461,53 @@ class ExperienceStore:
         return combined[:max_total]
 
     def _top_experiences(self, top_k: int) -> List[Experience]:
-        """Return the highest-scoring experiences regardless of keyword match."""
+        """Return the best experiences regardless of keyword match.
+
+        "Best" is quality (p2value) blended with recency, so replay does
+        not keep serving the same all-time top entries for ever.
+        """
+        if top_k <= 0:
+            return []
         with self._connect() as conn:
-            cur = conn.execute(
-                "SELECT exp_id, query, answer, source_files_json, "
-                "confidence, timestamp, use_count, keywords, q_value, "
-                "pass_count, fail_count, p2value "
-                "FROM experiences ORDER BY p2value DESC, confidence DESC LIMIT ?",
-                (top_k,),
-            )
-            rows = cur.fetchall()
-        return [
-            Experience(
-                exp_id=r[0], query=r[1], answer=r[2],
-                source_files=json.loads(r[3]) if r[3] else [],
-                confidence=r[4] or 0.0, timestamp=r[5] or 0.0,
-                use_count=r[6] or 0, q_value=r[8] or 0.0,
-                pass_count=r[9] or 0, fail_count=r[10] or 0,
-                p2value=r[11] or 0.0,
-            )
-            for r in rows
+            rows = conn.execute(
+                f"SELECT {_COLUMNS} "
+                "FROM experiences ORDER BY p2value DESC, confidence DESC"
+            ).fetchall()
+        candidates = [
+            exp for exp in map(self._row_to_experience, rows)
+            if not exp.is_failure
         ]
+        ranked = self.recency.rerank(
+            candidates,
+            score_of=lambda e: e.p2value if e.p2value > 0 else e.confidence,
+            time_of=lambda e: e.timestamp,
+        )
+        results = []
+        for score, exp in ranked[:top_k]:
+            exp.score = score
+            results.append(exp)
+        return results
+
+    @staticmethod
+    def _row_to_experience(row) -> Experience:
+        """Build an Experience from a ``_COLUMNS`` row."""
+        answer = row[2] or ""
+        outcome = row[12]
+        if outcome not in (SUCCESS, FAILURE):
+            outcome = (FAILURE if answer.startswith(_LEGACY_FAILURE_PREFIXES)
+                       else SUCCESS)
+        return Experience(
+            exp_id=row[0], query=row[1], answer=answer,
+            source_files=json.loads(row[3]) if row[3] else [],
+            confidence=row[4] or 0.0,
+            timestamp=_recency.parse_timestamp(row[5]) or 0.0,
+            use_count=row[6] or 0,
+            q_value=row[8] or 0.0,
+            pass_count=row[9] or 0,
+            fail_count=row[10] or 0,
+            p2value=row[11] or 0.0,
+            outcome=outcome,
+        )
 
     @staticmethod
     def _extract_keywords(text: str) -> str:

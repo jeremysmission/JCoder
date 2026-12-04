@@ -4,11 +4,10 @@
 concurrency:
   max_parallel_requests: 4
 
-# Bumped from 8192/800 to 16384/4096 for devstral-24b (2026-03-18)
-# Previous limits caused token cutoffs on long code generation
+# Raised from 8192/800: the old limits cut long code generations short.
 context:
-  max_context_tokens: 16384
-  max_generation_tokens: 4096
+  max_context_tokens: 32768
+  max_generation_tokens: 8192
   max_chunks_retrieved: 30
   max_rerank_n: 50
 
@@ -24,7 +23,7 @@ timeouts_ms:
   embed: 120000
   retrieve: 10000
   rerank: 30000
-  generate: 120000
+  generate: 300000
 
 eval:
   temperature: 0.0

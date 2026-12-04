@@ -5,8 +5,7 @@ The overnight_download.py already converted Python (292K files).
 This script converts the other 5 languages from the raw .jsonl
 files at data/raw_downloads/codesearchnet/{lang}.jsonl
 
-Usage:
-    cd D:\JCoder
+Usage (from the repo root):
     python scripts/convert_csn_remaining.py
 """
 from __future__ import annotations

@@ -1,0 +1,150 @@
+[
+  {
+    "question_id": "debug_multi_001",
+    "category": "multi_file_debug",
+    "keyword_score": 0.9111,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "name_error",
+    "blocks_found": 3,
+    "elapsed_s": 0.58,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpeh4qwh36.py\", line 1, in <module>\n    ranked = sorted(range(len(scores)), key=lambda i: scores[i])\n                              ^^^^^^\nNameError: name 'scores' is not defined\n"
+  },
+  {
+    "question_id": "debug_multi_002",
+    "category": "multi_file_debug",
+    "keyword_score": 0.9111,
+    "exec_status": "fail",
+    "exec_score": 0.7,
+    "error_class": "import:chunker",
+    "blocks_found": 3,
+    "elapsed_s": 0.57,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpncro5bfb.py\", line 1, in <module>\n    from chunker import chunk_text\nModuleNotFoundError: No module named 'chunker'\n"
+  },
+  {
+    "question_id": "debug_multi_003",
+    "category": "multi_file_debug",
+    "keyword_score": 0.88,
+    "exec_status": "syntax_error",
+    "exec_score": 0.0,
+    "error_class": "syntax",
+    "blocks_found": 5,
+    "error_detail": "SyntaxError line 5: expected ':'"
+  },
+  {
+    "question_id": "debug_multi_004",
+    "category": "multi_file_debug",
+    "keyword_score": 0.8667,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "name_error",
+    "blocks_found": 3,
+    "elapsed_s": 0.62,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpw3309q5p.py\", line 1, in <module>\n    self.current_doc = doc_path\n                       ^^^^^^^^\nNameError: name 'doc_path' is not defined\n"
+  },
+  {
+    "question_id": "debug_multi_005",
+    "category": "multi_file_debug",
+    "keyword_score": 0.8667,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "runtime_error",
+    "blocks_found": 4,
+    "elapsed_s": 0.6,
+    "stderr_head": "  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp85l88o2q.py\", line 2\n    return np.vstack(self.all_embeddings)\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: 'return' outside function\n"
+  },
+  {
+    "question_id": "review_001",
+    "category": "code_review",
+    "keyword_score": 0.9,
+    "exec_status": "syntax_error",
+    "exec_score": 0.0,
+    "error_class": "syntax",
+    "blocks_found": 7,
+    "error_detail": "SyntaxError line 13: invalid syntax"
+  },
+  {
+    "question_id": "review_002",
+    "category": "code_review",
+    "keyword_score": 0.9,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "runtime_error",
+    "blocks_found": 2,
+    "elapsed_s": 0.56,
+    "stderr_head": "  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpvwybf1u0.py\", line 60\n    results = await asyncio.gather(*tasks, return_exceptions=True)\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nSyntaxError: 'await' outside function\n"
+  },
+  {
+    "question_id": "ambig_001",
+    "category": "ambiguous_requirements",
+    "keyword_score": 0.85,
+    "exec_status": "syntax_error",
+    "exec_score": 0.0,
+    "error_class": "syntax",
+    "blocks_found": 3,
+    "error_detail": "SyntaxError line 69: invalid syntax"
+  },
+  {
+    "question_id": "ambig_002",
+    "category": "ambiguous_requirements",
+    "keyword_score": 0.85,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 2,
+    "elapsed_s": 0.58
+  },
+  {
+    "question_id": "arch_001",
+    "category": "architecture_decision",
+    "keyword_score": 1.0,
+    "exec_status": "fail",
+    "exec_score": 0.7,
+    "error_class": "import:cachetools",
+    "blocks_found": 1,
+    "elapsed_s": 2.62,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp7xa5p4v6.py\", line 11, in <module>\n    from cachetools import LRUCache\nModuleNotFoundError: No module named 'cachetools'\n"
+  },
+  {
+    "question_id": "arch_002",
+    "category": "architecture_decision",
+    "keyword_score": 0.91,
+    "exec_status": "syntax_error",
+    "exec_score": 0.0,
+    "error_class": "syntax",
+    "blocks_found": 1,
+    "error_detail": "SyntaxError line 1: invalid syntax"
+  },
+  {
+    "question_id": "reason_001",
+    "category": "multi_step_reasoning",
+    "keyword_score": 0.88,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "name_error",
+    "blocks_found": 1,
+    "elapsed_s": 0.61,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpl_c2x7ue.py\", line 3, in <module>\n    bm25_results = bm25_search(query, filters={\"site\": site})\n                   ^^^^^^^^^^^\nNameError: name 'bm25_search' is not defined\n"
+  },
+  {
+    "question_id": "reason_002",
+    "category": "multi_step_reasoning",
+    "keyword_score": 0.92,
+    "exec_status": "fail",
+    "exec_score": 0.0,
+    "error_class": "name_error",
+    "blocks_found": 3,
+    "elapsed_s": 0.61,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmptntcktii.py\", line 1, in <module>\n    for q in eval_queries:\n             ^^^^^^^^^^^^\nNameError: name 'eval_queries' is not defined\n"
+  },
+  {
+    "question_id": "reason_003",
+    "category": "multi_step_reasoning",
+    "keyword_score": 0.84,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 2,
+    "elapsed_s": 0.68
+  }
+]

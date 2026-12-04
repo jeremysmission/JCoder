@@ -118,6 +118,19 @@ class TestOpenKnowledgeLowScoring:
         result = orch.answer("What does foo do?")
         assert result.retrieval_strategy != "open_knowledge_fallback"
 
+    def test_custom_low_score_threshold(self):
+        chunks = [
+            {"content": "weak match", "score": 0.2, "source_path": "weak.py"},
+        ]
+        orch = SmartOrchestrator(
+            retriever=MagicMock(retrieve=MagicMock(return_value=chunks)),
+            runtime=MagicMock(generate=MagicMock(return_value="Fallback answer")),
+            open_knowledge_fallback=True,
+            low_score_threshold=0.25,
+        )
+        result = orch.answer("General question")
+        assert result.retrieval_strategy == "open_knowledge_fallback"
+
 
 # ---------------------------------------------------------------------------
 # Corrective Retrieval Integration

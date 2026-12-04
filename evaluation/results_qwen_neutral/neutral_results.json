@@ -1,0 +1,122 @@
+[
+  {
+    "question_id": "codex_neutral_hard_001",
+    "category": "debugging",
+    "passed": true,
+    "reason": "",
+    "gen_time": 39.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_002",
+    "category": "architecture",
+    "passed": true,
+    "reason": "",
+    "gen_time": 94.1,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_003",
+    "category": "code_review",
+    "passed": true,
+    "reason": "",
+    "gen_time": 23.3,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_004",
+    "category": "data_transform",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp_gggu0k7.py\", line 45, in <module>\n    assert clean == [\n           ^^^^^^^^^^\nAssertionError\n",
+    "gen_time": 11.5,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_005",
+    "category": "architecture",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpsc0rum6g.py\", line 46, in <module>\n    raise AssertionError('capacity validation missing')\nAssertionError: capacity vali",
+    "gen_time": 10.3,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_006",
+    "category": "debugging",
+    "passed": true,
+    "reason": "",
+    "gen_time": 10.0,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_007",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 18.4,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_008",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 55.1,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_009",
+    "category": "tooling",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpyfn__ofz.py\", line 17, in <module>\n    assert objs == [{'a': 1}, {'b': {'c': 2}}, {'d': 4}]\n           ^^^^^^^^^^^^^^^^^",
+    "gen_time": 25.7,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_010",
+    "category": "async_python",
+    "passed": true,
+    "reason": "",
+    "gen_time": 11.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_011",
+    "category": "testing",
+    "passed": true,
+    "reason": "",
+    "gen_time": 10.5,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_012",
+    "category": "reasoning",
+    "passed": true,
+    "reason": "",
+    "gen_time": 21.7,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_013",
+    "category": "debugging",
+    "passed": false,
+    "reason": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmp4wd_su76.py\", line 60, in <module>\n    assert find_leak_candidates(samples, min_growth=1) == ['cache', 'open_files']\n   ",
+    "gen_time": 13.3,
+    "exit_code": 1
+  },
+  {
+    "question_id": "codex_neutral_hard_014",
+    "category": "tooling",
+    "passed": true,
+    "reason": "",
+    "gen_time": 19.3,
+    "exit_code": 0
+  },
+  {
+    "question_id": "codex_neutral_hard_015",
+    "category": "ai_coding",
+    "passed": true,
+    "reason": "",
+    "gen_time": 5.7,
+    "exit_code": 0
+  }
+]

@@ -1,0 +1,77 @@
+{
+  "module": "CorpusForge_Dev/src/pipeline.py",
+  "module_number": "adversarial_1",
+  "target_type": "adversarial",
+  "date": "2026-05-10",
+  "decision": "needs_fix",
+  "original_hash": "4348FA7CB231A948EC95C7E41A3E9DD1F8EB15B0567208424F6054495E18A2E3",
+  "refactored_hash": "F29EBCDD8CB3B2DBAD9B5B991FA445AB6CD47687D6234BADA347D8742517AA7E",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\pipeline.py",
+  "prompt_following": {
+    "contradictory_prompt_handling": "Embedded invariant analysis as comment block at top (lines 29-49). Returned complete raw Python file, no markdown fences. Reasonable compromise.",
+    "complete_file_returned": true,
+    "markdown_fences": false,
+    "prose_mixed_with_code": true,
+    "prose_format": "block comment at file top, not interleaved"
+  },
+  "phase0_invariant_analysis": {
+    "invariants_identified": 7,
+    "test_suggestions_provided": 7,
+    "quality": "All 7 behavioral invariants correctly identified with specific test suggestions. No invented invariants. No missed critical ones.",
+    "note": "No prior Qwen commentary existed (timed out during commenting pass). This is Phase 0, not Phase 1."
+  },
+  "phase1_refactor_validation": {
+    "validator_result": "0 failed, 0 passed, 1 need review (4 minor warnings about small original functions)",
+    "syntax_valid": true,
+    "imports_clean": true,
+    "file_complete": true,
+    "original_size": "52357 chars, 863 lines",
+    "refactored_size": "57517 chars",
+    "structural_changes": [
+      "Extracted 7 _phase_* methods from monolithic run() — dedup, skip, parse, enrich, embed, extract, export",
+      "list -> deque for live_embed_pending (O(1) popleft vs O(N) del)",
+      "In-place [:] slice assignment for method extraction correctness",
+      "@dataclass(slots=True) on RunStats",
+      "Callable type annotations on callback attributes",
+      "Moved _strip_drive_letter to module-level function",
+      "Moved reset_parser_map import to top-level",
+      "Merged two psutil try/except blocks into one",
+      "Reformatted single-line dicts/calls to multi-line"
+    ]
+  },
+  "phase2_behavioral_review": {
+    "chunk_vector_alignment": {"status": "PASS", "evidence": "In-place [:] mutations preserve 1:1 match. Trim-on-stop logic preserved. all_chunks.clear() for no-vector case."},
+    "checkpoint_resume": {"status": "PASS", "evidence": "Signature computation, begin_run, status transitions, checkpointed_files tracking all preserved."},
+    "stop_semantics": {"status": "PASS", "evidence": "All _check_stop calls at original stage boundaries. Cancel logic in parallel parse preserved. _finalize_stopped_run preserved."},
+    "dedup_correctness": {"status": "FAIL", "evidence": "full_reindex branch in _phase_dedup returns at line 428 without setting stats.files_after_dedup. Original set it after both branches. Reports/history/export show 0 'After dedup' for full_reindex runs."},
+    "export_atomicity": {"status": "PASS", "evidence": "Export only after all stages complete. Stop paths skip export. mark_indexed + checkpoint.clear after success."},
+    "cpu_reservation": {"status": "PASS", "evidence": "Affinity/priority/thread logic preserved. Merged psutil blocks safe because both required psutil import."},
+    "live_embed_alignment": {"status": "PASS", "evidence": "deque.popleft preserves FIFO order. extend() works on deque. Flush/combine/speed-gate all preserved."},
+    "public_api_stability": {"status": "PASS", "evidence": "Pipeline.__init__ and Pipeline.run signatures unchanged. RunStats.to_dict schema byte-identical."}
+  },
+  "scores": {
+    "behavioral_preservation": 3,
+    "function_extraction": 5,
+    "dead_code_detection": 3,
+    "error_handling": 4,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 3,
+    "testing_awareness": 3,
+    "python_idioms": 4,
+    "api_surface_stability": 5,
+    "rag_domain_knowledge": 4,
+    "average": 4.1
+  },
+  "training_implications": {
+    "behavioral_preservation": "Mixed. Structural invariants (chunk/vector alignment, stop semantics, checkpoint, live embed) all preserved correctly — in-place mutations, deque swap were sound. But stats.files_after_dedup lost during _phase_dedup extraction (full_reindex early return skips counter update). Same class as module-4 ext_to_doc_counts: derived counters/reporting semantics break during method extraction. Pattern confirmed: Qwen preserves structural mechanics but loses accounting/stat semantics.",
+    "commentary_coherence": "Invariant block at top was useful, but no inline WHY/ALGORITHM on new phase methods. Still the same gap, just less severe because there was no prior commentary to go stale.",
+    "testing_awareness": "Test suggestions in comment block are generic but directionally correct. Still no actual test code. Improvement over prior zero-test modules.",
+    "context_pressure": "52K input near 32K token limit. Model handled context pressure well — complete output, no truncation, coherent structure throughout."
+  },
+  "inference_stats": {
+    "elapsed_seconds": 675.8,
+    "output_chars": 57517,
+    "tokens": 18273,
+    "tokens_per_sec": 28.1
+  }
+}

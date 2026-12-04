@@ -10,27 +10,50 @@ import time
 # Ensure project root on path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.config import StorageConfig, ModelConfig
+from dataclasses import replace
+
+from core.config import ModelConfig, load_config
 from core.embedding_engine import EmbeddingEngine
 from ingestion.corpus_pipeline import CorpusPipeline
 
 
+def embedder_config(config=None) -> ModelConfig:
+    """The embedder every other index is built and queried with.
+
+    This script used to hardcode nomic-embed-text-v2-moe while the
+    configured embedder (config/models.yaml, also what
+    tools/build_faiss_indexes.py and the query side use) is a different
+    model: same 768 dimensions, incomparable vectors, so searches against
+    the resulting index returned noise.  JCODER_EMBED_MODEL overrides the
+    name, as in the other embedding scripts.
+    """
+    # resolve_provider=False: the embedder does not depend on the chat
+    # provider, and resolving one probes local ports.
+    cfg = (config or load_config(resolve_provider=False)).embedder
+    override = os.environ.get("JCODER_EMBED_MODEL", "").strip()
+    if override:
+        cfg = replace(cfg, name=override)
+    if not cfg.dimension:
+        cfg = replace(cfg, dimension=768)
+    return cfg
+
+
 def main():
-    storage = StorageConfig()
+    config = load_config(resolve_provider=False)
+    # The configured storage paths are absolute; StorageConfig() defaults
+    # ("data") depended on the directory the script was started from.
+    storage = config.storage
     print(f"Data dir: {storage.data_dir}")
 
-    # Initialize embedding engine with nomic-embed-text-v2-moe on CUDA:1
-    embed_config = ModelConfig(
-        name="nomic-embed-text-v2-moe",
-        dimension=768,
-    )
+    embed_config = embedder_config(config)
+    print(f"Embedder: {embed_config.name} ({embed_config.dimension}d)")
     embedder = EmbeddingEngine(config=embed_config)
 
     pipeline = CorpusPipeline(
         embedding_engine=embedder,
         storage_config=storage,
         batch_size=64,
-        dimension=768,
+        dimension=embed_config.dimension,
     )
 
     source_dir = os.path.join(storage.data_dir, "raw_downloads", "rare_formats")

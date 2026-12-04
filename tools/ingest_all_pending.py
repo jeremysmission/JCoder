@@ -1,4 +1,4 @@
-"""
+r"""
 Batch Ingest All Pending Downloads into FTS5 Indexes
 -----------------------------------------------------
 Scans D:\JCoder_Data\downloads for datasets not yet indexed
@@ -21,16 +21,20 @@ import time
 from pathlib import Path
 
 if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace"
-    )
+    # reconfigure() keeps the existing stream object; a second TextIOWrapper
+    # around sys.stdout.buffer closes that buffer when either wrapper is
+    # garbage-collected (two tools imported into one process lost stdout).
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 DOWNLOADS_DIR = Path(os.environ.get("JCODER_DOWNLOADS", r"D:\JCoder_Data\downloads"))
 INDEX_DIR = Path(os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data", "indexes",
 ))
-INDEX_DIR.mkdir(parents=True, exist_ok=True)
+# Created on first use (FTS5Builder / main), not as a side effect of import.
 
 MAX_CHUNK_CHARS = 4000
 BATCH_SIZE = 5000
@@ -52,8 +56,19 @@ class FTS5Builder:
 
     def __init__(self, name: str):
         self.name = name
+        INDEX_DIR.mkdir(parents=True, exist_ok=True)
         self.db_path = INDEX_DIR / f"{name}.fts5.db"
-        self.conn = sqlite3.connect(str(self.db_path))
+        # Build next to the final file and swap it in from finish(). Building
+        # in place dropped the existing index before a single record was
+        # read, and an interrupted or empty run left a file that later runs
+        # reported as "already indexed".
+        self._build_path = INDEX_DIR / f"{name}.fts5.db.building"
+        for stale in (self._build_path,
+                      Path(str(self._build_path) + "-wal"),
+                      Path(str(self._build_path) + "-shm")):
+            if stale.exists():
+                stale.unlink()
+        self.conn = sqlite3.connect(str(self._build_path))
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("DROP TABLE IF EXISTS chunks")
@@ -97,6 +112,13 @@ class FTS5Builder:
         self._flush()
         count = self.conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
         self.conn.close()
+        if count == 0:
+            # Nothing was read: keep whatever index exists, publish nothing.
+            self._build_path.unlink()
+            print(f"  [WARN] {self.name}: no chunks produced; "
+                  f"existing index left untouched")
+            return 0, 0.0
+        os.replace(self._build_path, self.db_path)
         size_mb = self.db_path.stat().st_size / (1024 * 1024)
         return count, size_mb
 
@@ -140,6 +162,8 @@ def _read_jsonl_texts(jsonl_path: Path, text_fields, max_records=0):
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(rec, dict):
+                continue  # a bare list/number/string line has no fields
             parts = []
             for field in text_fields:
                 val = rec.get(field)
@@ -341,8 +365,10 @@ def main():
 
     # Find what's already indexed
     existing = set()
+    INDEX_DIR.mkdir(parents=True, exist_ok=True)
     for f in INDEX_DIR.iterdir():
-        if f.name.endswith(".fts5.db"):
+        # A zero-byte file is a leftover, not an index.
+        if f.name.endswith(".fts5.db") and f.stat().st_size > 0:
             existing.add(f.name.replace(".fts5.db", ""))
 
     results = {}

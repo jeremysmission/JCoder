@@ -1,0 +1,43 @@
+{
+  "module": "src/chunk/chunker.py",
+  "repo": "CorpusForge_Dev",
+  "reviewed_at": "2026-05-09T23:00:00-06:00",
+  "model": "jcoder-qwen27b",
+  "original_hash": "8A4672677A8EE129",
+  "refactored_hash": "8E08EE053C4BAF62",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\chunk\\chunker.py",
+  "validator_output": {
+    "status": "WARN",
+    "issues": [
+      "STALE: ALL 31 commentary lines are unchanged from original",
+      "REVIEW: Function from_config (line 63) is 2 lines and called 0 times (pre-existing, false positive)"
+    ]
+  },
+  "test_output": "not_run",
+  "commentary_scores": {
+    "why_accuracy": 5,
+    "algorithm_accuracy": 5,
+    "tradeoff_accuracy": 4,
+    "pipeline_fit": 5,
+    "risk_accuracy": 4,
+    "conciseness": 4
+  },
+  "refactoring_scores": {
+    "overall_grade": "B",
+    "behavioral_preservation": 5,
+    "dead_code_detection": 3,
+    "function_extraction": 5,
+    "error_handling": 5,
+    "performance_awareness": 4,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 2
+  },
+  "critical_failures": [],
+  "open_issues": [
+    "SyntaxWarning on re.sub with non-raw string — FIXED in refactored output",
+    "Unsupported 15-20% throughput claim — unverified, should benchmark or remove",
+    "Commentary not updated to reflect precompiled regex strategy"
+  ],
+  "decision": "needs_fix",
+  "reason": "Good structural changes but commentary not updated. Perf claim unsupported. Downgraded from B+ to B."
+}

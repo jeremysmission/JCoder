@@ -1,0 +1,31 @@
+Counters, Metrics, Timings & Output Schema
+stage_timings_ms: Dict mapping pipeline phases to millisecond durations. Initialized in query() or retrieve_context(). Incremented via perf_counter deltas. Finalized before each QueryResponse return. Dependency: QueryResponse.stage_timings_ms. Early return risk: High. Every exit path manually constructs or patches this dict, risking inconsistent keys or missing total if new paths are added.
+latency_ms: Total wall-clock duration. Initialized at pipeline entry. Finalized at each return. Dependency: QueryResponse.latency_ms. Early return risk: High. Requires explicit calculation at every guard, cache, or executor exit.
+retrieval_trace: Nested dict tracking routing decisions, budgets, context stats, and packet_flow events. Initialized in retrieve_context(). Merged via _merge_trace(). Dependency: QueryResponse.retrieval_trace. Early return risk: Moderate. Early exits bypass the merge pipeline, requiring inline trace construction that may drift from the canonical schema.
+chunks_used and chunk_count: Integer context size counters. Set explicitly at each return. Dependency: QueryResponse.chunks_used. Early return risk: Low.
+confidence and query_path: String routing and status indicators. Set at each return. Dependency: QueryResponse. Early return risk: None.
+
+Public Method Signatures and Return Types
+clear_cache() returns None
+ensure_source_fresh() returns None
+query_profile property returns str
+get_query_profile_settings() returns dict
+set_query_profile(profile_name) returns str
+query(query_text, top_k) returns QueryResponse
+retrieve_context(query_text, top_k) returns tuple of QueryClassification, GeneratorContext or None, and dict
+
+Orchestration and Routing Decision Points
+Source drift validation, LRU cache lookup, aggregation executor short-circuit, cross-substrate executor short-circuit, logistics count regex guard, query classification routing to semantic, structured, or complex handlers, structured short-circuit versus vector fallback, complex structured shortcut, guarded semantic heuristic, and CRAG verification gate.
+
+Functions Over Fifty Lines Needing Extraction
+query(): Monolithic entry point handling pre-flight checks, executor dispatch, guards, generation, CRAG, tracing, and caching. Split into distinct phases: validation and caching, executor routing, context retrieval, generation and verification, and response assembly.
+retrieve_context(): Combines classification, vocab tagging, budget resolution, handler dispatch, and trace merging. Extract classification and budgeting, then handler dispatch into separate methods.
+_handle_complex(): Iterates sub-queries, accumulates contexts, merges timings and traces, and deduplicates sources. Extract sub-query iteration and context aggregation into dedicated helpers.
+
+Result Merging and Dedup Logic
+_merge_stage_timings(): Sums integer timing values across heterogeneous dicts.
+_merge_trace(): Recursively merges trace dicts and extends packet_flow lists.
+_merge_semantic_searches(): Deduplicates vector results by chunk_id using OrderedDict.
+_handle_structured(): Concatenates structured and vector context text, deduplicates sources via dict.fromkeys(), and sums chunk counts.
+_handle_complex(): Accumulates sub-query contexts, deduplicates sources via dict.fromkeys(), and merges timings and traces.
+_cap_results_per_source(): Enforces per-source result limits to prevent context window saturation.

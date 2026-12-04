@@ -14,6 +14,7 @@ from agent.llm_backend import (
     AnthropicBackend,
     ChatResponse,
     LLMBackend,
+    OllamaBackend,
     OpenAIBackend,
     ToolCall,
     create_backend,
@@ -202,17 +203,34 @@ class TestToolRegistry:
     def test_run_command_uses_shell_false(self, tmp_path, monkeypatch):
         captured = {}
 
-        def fake_run(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["shell"] = kwargs.get("shell")
-            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+        # run_command now starts its child through agent.proc_utils.run_process
+        # (Popen, so a timeout can kill the whole process tree), no longer
+        # through subprocess.run -- the fake stands in for Popen instead.
+        class FakePopen:
+            pid = 0
+            returncode = 0
 
-        monkeypatch.setattr("agent.tools_shell_ops.subprocess.run", fake_run)
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["shell"] = kwargs.get("shell")
+                captured["stdin"] = kwargs.get("stdin")
+                kwargs["stdout"].write(b"ok")
+                kwargs["stdout"].flush()
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        monkeypatch.setattr("agent.proc_utils.subprocess.Popen", FakePopen)
         reg = ToolRegistry(working_dir=str(tmp_path))
         result = reg.execute("run_command", {"command": 'python -c "print(1)"'})
 
         assert result.success
+        assert result.output == "ok"
         assert captured["shell"] is False
+        assert captured["stdin"] == subprocess.DEVNULL
         assert captured["cmd"] == ["python", "-c", "print(1)"]
 
     def test_rag_query_no_callback(self, tmp_path):
@@ -254,7 +272,7 @@ class TestLLMBackend:
 
     def test_create_ollama_backend(self):
         backend = create_backend("ollama", model="test-model")
-        assert isinstance(backend, OpenAIBackend)
+        assert isinstance(backend, OllamaBackend)
         backend.close()
 
     def test_create_anthropic_backend(self):
@@ -297,9 +315,13 @@ class TestLLMBackend:
                 lambda request: httpx.Response(200, json=payload, request=request)
             )
         )
-        with pytest.raises(ValueError, match="Malformed tool arguments"):
-            backend.chat([{"role": "user", "content": "hi"}])
+        # One undecodable call must not discard the whole turn: it comes back
+        # flagged, and the agent loop reports the problem to the model.
+        resp = backend.chat([{"role": "user", "content": "hi"}])
         backend.close()
+        assert resp.tool_calls[0].name == "read_file"
+        assert resp.tool_calls[0].arguments == {}
+        assert "Malformed tool arguments" in resp.tool_calls[0].error
 
     def test_anthropic_backend_rejects_malformed_tool_json(self):
         backend = AnthropicBackend(model="claude-test", api_key="sk-test")

@@ -108,8 +108,11 @@ class AdaptiveResearchEngine:
         self.synthesizer = CrossSynthesizer(runtime)
         self.yield_tracker = YieldTracker()
 
-        # Dedup
-        self._seen_hashes: Set[str] = set()
+        # Dedup. A dict keeps insertion order, so the persisted cap
+        # (newest 5000) drops the oldest hashes rather than arbitrary ones.
+        self._seen_hashes: Dict[str, None] = {}
+        # Papers first seen during the current research() call
+        self._session_novel: List[Dict[str, Any]] = []
 
         # Load persisted state
         self._load_state()
@@ -151,6 +154,7 @@ class AdaptiveResearchEngine:
         # Step 3: Fetch
         all_papers: List[Dict[str, Any]] = []
         fetch_results: List[FetchResult] = []
+        self._session_novel = []
 
         for source in selected_sources:
             for query in queries:
@@ -237,8 +241,9 @@ class AdaptiveResearchEngine:
         best_title = ""
 
         for paper in papers:
-            title = paper.get("title", "")
-            abstract = paper.get("abstract", "")
+            # Sources return null for missing fields (key present, value None)
+            title = str(paper.get("title") or "")
+            abstract = str(paper.get("abstract") or "")
 
             # Dedup
             content_hash = hashlib.sha256(
@@ -246,7 +251,7 @@ class AdaptiveResearchEngine:
             ).hexdigest()[:16]
 
             if content_hash not in self._seen_hashes:
-                self._seen_hashes.add(content_hash)
+                self._seen_hashes[content_hash] = None
                 novel_count += 1
 
                 # Score novelty
@@ -255,6 +260,7 @@ class AdaptiveResearchEngine:
                 paper["_novel"] = True
                 paper["_timestamp"] = time.time()
                 novelties.append(nov)
+                self._session_novel.append(paper)
 
                 if nov > best_novelty:
                     best_novelty = nov
@@ -280,8 +286,8 @@ class AdaptiveResearchEngine:
 
     def _score_novelty(self, paper: Dict[str, str]) -> float:
         """Score paper novelty using adaptive weights."""
-        title = paper.get("title", "")
-        abstract = paper.get("abstract", "")
+        title = str(paper.get("title") or "")
+        abstract = str(paper.get("abstract") or "")
         try:
             year = int(paper.get("year") or _CURRENT_YEAR)
         except (ValueError, TypeError, OverflowError):
@@ -338,9 +344,10 @@ class AdaptiveResearchEngine:
 
     def _get_recent_novel(self, since: float) -> List[Dict[str, Any]]:
         """Get papers marked as novel since a timestamp."""
-        # In a real implementation this would query the store
-        # For now, return empty -- the fetch_fn results are tracked externally
-        return []
+        return [
+            p for p in self._session_novel
+            if p.get("_timestamp", 0.0) >= since
+        ]
 
     def register_source(self, name: str) -> None:
         """Register a source with the bandit."""
@@ -394,7 +401,7 @@ class AdaptiveResearchEngine:
                     data["yield_tracker"]
                 )
             if "seen_hashes" in data:
-                self._seen_hashes = set(data["seen_hashes"])
+                self._seen_hashes = dict.fromkeys(data["seen_hashes"])
             if "syntheses" in data:
                 self.synthesizer._syntheses = [
                     SynthesisResult(**s) for s in data["syntheses"]

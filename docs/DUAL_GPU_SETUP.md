@@ -1,5 +1,11 @@
 # Dual GPU Setup Guide — JCoder on GPU 1
 
+> **Status, 2026-12-02.** Historical: this is the March 2026 Ollama-on-GPU-1
+> setup. JCoder no longer assumes a GPU layout. The embedder uses a GPU only
+> if it has free memory (`JCODER_EMBED_MIN_FREE_MB`, default 2048) and
+> otherwise runs on CPU; `gui_launch.bat` shows JCoder the least busy card.
+> `JCODER_EMBED_DEVICE=cuda:N|cpu|http` overrides the choice.
+
 **Date:** 2026-03-18
 **Purpose:** Dedicate GPU 1 (RTX 3090 #2) to JCoder while HybridRAG3 uses GPU 0
 

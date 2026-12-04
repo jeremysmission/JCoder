@@ -32,6 +32,19 @@ def compute_file_hash(path: str) -> str:
     return h.hexdigest()
 
 
+def _line_ending_variant_hashes(path: str) -> set:
+    """Hashes of the file with LF-only and with CRLF-only line endings.
+
+    Git may check a text benchmark out with either convention
+    (core.autocrlf / .gitattributes); that is not tampering.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    lf = data.replace(b"\r\n", b"\n")
+    crlf = lf.replace(b"\n", b"\r\n")
+    return {hashlib.sha256(lf).hexdigest(), hashlib.sha256(crlf).hexdigest()}
+
+
 def generate_hashes(eval_dir: str) -> dict:
     """Compute hashes for all JSON files in the evaluation directory."""
     hashes = {}
@@ -78,7 +91,8 @@ def verify_hashes(eval_dir: str, hash_path: Optional[str] = None) -> Optional[st
         if not os.path.exists(path):
             return f"Missing benchmark file: {name}"
         actual = compute_file_hash(path)
-        if actual != expected_hash:
+        if (actual != expected_hash
+                and expected_hash not in _line_ending_variant_hashes(path)):
             return (
                 f"Benchmark tampered: {name} "
                 f"(expected {expected_hash[:12]}..., got {actual[:12]}...)"

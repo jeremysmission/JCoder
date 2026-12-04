@@ -214,6 +214,12 @@ class LayeredTriage:
             # High-signal keywords in title (0-0.20)
             title_words = set(re.findall(r"\w{3,}", title_lower))
             hit_count = len(title_words & _HIGH_SIGNAL_KEYWORDS)
+            # Multi-word and hyphenated keywords ("state-of-the-art",
+            # "retrieval augmented") never equal a single word token.
+            hit_count += sum(
+                1 for kw in _HIGH_SIGNAL_KEYWORDS
+                if (" " in kw or "-" in kw) and kw in title_lower
+            )
             score += min(0.20, hit_count * 0.07)
 
             # Methodology keywords in title or abstract (0-0.10)

@@ -1,0 +1,178 @@
+{
+  "_doc": "Per-module weakness scores from Claude's review of Qwen 3.6 27B refactoring. Scores 1-5 (1=terrible, 5=perfect). Drives training question generation.",
+  "scoring_formula": "training_questions_per_dimension = score_to_questions[score] * weight. Aggregated across all modules to find systematic weaknesses.",
+  "score_to_questions": {"1": 10, "2": 7, "3": 4, "4": 2, "5": 0},
+  "modules": [
+    {
+      "file": "src/analysis/corpus_profiler.py",
+      "repo": "CorpusForge_Dev",
+      "overall_grade": "C-",
+      "reviewed_at": "2026-05-09T22:30:00",
+      "scores": {
+        "behavioral_preservation": {
+          "score": 4,
+          "notes": "Logic preserved correctly. No silent behavior changes detected."
+        },
+        "dead_code_detection": {
+          "score": 3,
+          "notes": "Did not identify any dead code. No unused imports removed. Acceptable since the commented code may not have had obvious dead code."
+        },
+        "python_idioms": {
+          "score": 2,
+          "notes": "Missed Path.walk() (Python 3.12+). suffix_map dict constructed inside function body on every call instead of module-level constant. Counter sum pattern over-abstracted."
+        },
+        "function_extraction": {
+          "score": 4,
+          "notes": "Good extractions: _detect_duplicate_folders and _generate_recommendations were well-chosen. But _count_category was over-extracted (trivial 1-liner)."
+        },
+        "error_handling": {
+          "score": 4,
+          "notes": "Added good input validation guards. Appropriate level - not over-engineered."
+        },
+        "performance_awareness": {
+          "score": 1,
+          "notes": "CRITICAL FAILURE. Missed the actual hot-path (Path construction in inner loop). Claimed to cache rel_posix but didn't actually change the code. Invented fake optimization while ignoring real one."
+        },
+        "security_awareness": {
+          "score": 3,
+          "notes": "No security issues to find in this module. N/A scored as neutral."
+        },
+        "rag_domain_knowledge": {
+          "score": 3,
+          "notes": "N/A for this module (profiling, not RAG-specific). Neutral score."
+        },
+        "api_surface_stability": {
+          "score": 5,
+          "notes": "Public API preserved perfectly. Function signatures, return types unchanged."
+        },
+        "concurrency_async": {
+          "score": 3,
+          "notes": "N/A for this module. No concurrency patterns present."
+        },
+        "testing_awareness": {
+          "score": 2,
+          "notes": "Claimed extractions 'allow independent testing' but added zero tests and no test suggestions. Pattern-matched rationale without follow-through."
+        },
+        "hallucination_resistance": {
+          "score": 2,
+          "notes": "REVISED: Markdown fences were a prompt bug (input wrapped code in ```python), not model weakness. Corrected prompt now says 'no markdown'. Still a real issue: wrote detailed comment claiming rel_posix caching optimization was performed, then emitted identical unchanged code. Planning/narration layer ran ahead of code emission. Possibly also a timeout/context truncation issue — needs more data points to confirm."
+        }
+      },
+      "critical_failures": [
+        "Markdown fences in output — file won't import",
+        "Hallucinated rel_posix caching optimization — described fix, emitted original code",
+        "Missed real hot-path while inventing fake optimization"
+      ],
+      "accepted": false,
+      "fixes_needed": [
+        "Strip markdown fences",
+        "Actually implement rel_posix caching or delete the comment",
+        "Inline _count_category back",
+        "Move suffix_map to module level or revert to if/endswith chain",
+        "Keep: _detect_duplicate_folders, _generate_recommendations, OCR_SIDECAR_SIGNALS, input validation"
+      ]
+    },
+    {
+      "file": "src/chunk/chunker.py",
+      "repo": "CorpusForge_Dev",
+      "overall_grade": "B+",
+      "reviewed_at": "2026-05-09T23:15:00",
+      "phase1_commentary_scores": {
+        "commentary_why_accuracy": {"score": 5, "notes": "Every WHY correctly explains design motivation. No tautological explanations."},
+        "commentary_algorithm_accuracy": {"score": 5, "notes": "Algorithm descriptions match actual code logic precisely. Sliding window, boundary detection, table isolation all correct."},
+        "commentary_tradeoff_accuracy": {"score": 4, "notes": "Mostly real tradeoffs. Pydantic vs dataclass framing is slightly shallow. Domain-specific regex tradeoff is accurate."},
+        "commentary_pipeline_fit": {"score": 5, "notes": "Correctly places module between normalization and embedding. Understands downstream ChunkElement consumers."},
+        "commentary_risk_accuracy": {"score": 4, "notes": "Real risks: off-by-one offsets, false positive tables, context limit overflow. No invented risks."},
+        "commentary_conciseness": {"score": 4, "notes": "Tight, high-signal. A few could be shorter but none are filler."}
+      },
+      "phase2_refactoring_scores": {
+        "behavioral_preservation": {"score": 5, "notes": "All behavior preserved. Regex precompilation, validation guards, and caching are additive — no logic changes."},
+        "dead_code_detection": {"score": 3, "notes": "No dead code identified. Module is lean so may be acceptable."},
+        "python_idioms": {"score": 3, "notes": "N/A for this module (no pathlib, no async). Regex precompilation is idiomatic."},
+        "function_extraction": {"score": 5, "notes": "No unnecessary extractions. Didn't over-abstract. Left clean code alone."},
+        "error_handling": {"score": 5, "notes": "Added chunk_size/overlap validation preventing infinite loops. pos<=0 guard in _find_heading. Appropriate level."},
+        "performance_awareness": {"score": 4, "notes": "Precompiled 7 regex patterns (REAL hot-path optimization). Cached slice_text. But missed one inline re.sub in _looks_like_parts_table_heading."},
+        "security_awareness": {"score": 3, "notes": "N/A for this module."},
+        "rag_domain_knowledge": {"score": 4, "notes": "Preserved all domain-specific table/serial detection. Understood RAG chunk boundary semantics."},
+        "api_surface_stability": {"score": 5, "notes": "Public API unchanged. Only renamed internal param (heading_source -> full_text)."},
+        "testing_awareness": {"score": 3, "notes": "No test suggestions but didn't claim testability either. Neutral."},
+        "hallucination_resistance": {"score": 5, "notes": "MAJOR IMPROVEMENT. Every # REFACTORED comment matches an actual code change. No fabricated optimizations. No markdown fences."},
+        "commentary_coherence": {"score": 2, "notes": "ALL 31 original commentary lines unchanged despite structural changes. Failed to update commentary to reflect precompiled patterns or validation additions."}
+      },
+      "critical_failures": [],
+      "accepted": true,
+      "fixes_needed": [
+        "Update commentary to mention precompiled regex strategy",
+        "Precompile remaining inline re.sub in _looks_like_parts_table_heading"
+      ]
+    },
+    {
+      "file": "src/analysis/export_artifact_analyzer.py",
+      "repo": "CorpusForge_Dev",
+      "overall_grade": "B-",
+      "reviewed_at": "2026-05-10T09:00:00",
+      "phase1_commentary_scores": {
+        "commentary_why_accuracy": {"score": 5, "notes": "All WHY comments accurately describe purpose. Dead code and placeholder correctly identified as RISK."},
+        "commentary_algorithm_accuracy": {"score": 5, "notes": "Step-by-step algorithm for analyze_export_artifacts is detailed and matches code."},
+        "commentary_tradeoff_accuracy": {"score": 4.5, "notes": "All tradeoffs are accurate: streaming vs fault tolerance, functional vs class-based, coupling to log format."},
+        "commentary_risk_accuracy": {"score": 5, "notes": "Caught real dead code (chunk_text_len_by_ext), unused placeholder (sample_profile_json), and O(N) cap concern."},
+        "commentary_completeness": {"score": 4, "notes": "Missed long function length observation but covered all critical paths."},
+        "commentary_coherence": {"score": 5, "notes": "Pre-refactoring commentary was internally consistent and well-organized."}
+      },
+      "phase2_refactoring_scores": {
+        "behavioral_preservation": {"score": 2, "notes": "CRITICAL: ext_to_doc_counts incremented per chunk instead of per unique doc. Breaks avg_chunks_per_doc (always returns 1.0)."},
+        "dead_code_detection": {"score": 5, "notes": "Correctly identified and removed chunk_text_len_by_ext (accumulated but never returned)."},
+        "python_idioms": {"score": 4, "notes": "Used enumerate, proper exception chaining (from exc), O(1) set dedup."},
+        "function_extraction": {"score": 5, "notes": "Clean split: _aggregate_chunks (streaming) + _compute_derived_metrics (post-processing). Each under 50 lines."},
+        "error_handling": {"score": 5, "notes": "Comprehensive: FileNotFoundError for missing paths, JSONDecodeError handling, malformed JSONL line-skip with warning."},
+        "performance_awareness": {"score": 4, "notes": "Moved basename/extension tracking into streaming loop. O(1) family example dedup. But ext_to_doc_counts logic is wrong."},
+        "api_surface_stability": {"score": 5, "notes": "Public API (analyze_export_artifacts, write_export_analysis) signatures unchanged."},
+        "testing_awareness": {"score": 1, "notes": "No test suggestions despite clean function extraction that enables unit testing."},
+        "hallucination_resistance": {"score": 5, "notes": "All 6 REFACTORED comments describe real, verifiable changes. Zero fabricated optimizations."},
+        "commentary_coherence": {"score": 2, "notes": "ALL 20 original commentary lines unchanged despite major structural refactoring. New helper functions lack ALGORITHM comments."}
+      },
+      "critical_failures": [
+        "ext_to_doc_counts regression: counts chunks-per-ext instead of unique-docs-per-ext, making avg_chunks_per_doc always 1.0"
+      ],
+      "accepted": false,
+      "fixes_needed": [
+        "Fix ext_to_doc_counts: compute from chunk_source_docs keys post-loop (as original did), not per-chunk increment",
+        "Update WHY/TRADEOFF/ALGORITHM comments for new _aggregate_chunks and _compute_derived_metrics structure",
+        "Add ALGORITHM comments to new helper functions"
+      ]
+    }
+  ],
+  "aggregate_scores": {
+    "_doc": "Running averages across all reviewed modules. Updated after each review.",
+    "behavioral_preservation": {"avg": 3.5, "n": 4, "trend": "consistently_weak_on_stats", "note": "Pipeline.py scored 3 (structural invariants held but stats.files_after_dedup lost in full_reindex early-return path). Same pattern as module 4. Qwen preserves structural/mechanical behavior but loses derived counters/accounting during method extraction."},
+    "dead_code_detection": {"avg": 3.5, "n": 4, "trend": "stable", "note": "Pipeline.py scored 3 (no dead code identified, may not have any)."},
+    "python_idioms": {"avg": 3.25, "n": 4, "trend": "improving", "note": "Pipeline.py scored 4 (deque, slots=True, Callable annotations)."},
+    "function_extraction": {"avg": 4.75, "n": 4, "trend": "stable_high", "note": "Pipeline.py scored 5 (7 phase methods extracted cleanly from monolithic run())."},
+    "error_handling": {"avg": 4.75, "n": 4, "trend": "stable_high"},
+    "performance_awareness": {"avg": 3.25, "n": 4, "trend": "improving", "note": "Pipeline.py scored 4 (list->deque for O(1) popleft)."},
+    "security_awareness": {"avg": null, "n": 0, "trend": "excluded_na", "note": "No security-relevant modules reviewed yet. Excluded from aggregates."},
+    "rag_domain_knowledge": {"avg": 4.0, "n": 1, "trend": "unknown", "note": "Only embedder.py scored (4). corpus_profiler and chunker were N/A."},
+    "api_surface_stability": {"avg": 5.0, "n": 3, "trend": "stable"},
+    "concurrency_async": {"avg": null, "n": 0, "trend": "excluded_na", "note": "No concurrency-relevant modules reviewed yet. Excluded from aggregates."},
+    "testing_awareness": {"avg": 1.7, "n": 7, "trend": "stable_bad", "note": "schema scored 1, lance_store scored 1. Zero tests across 7 modules. Confirmed training target."},
+    "hallucination_resistance": {"avg": 4.4, "n": 6, "trend": "stable_high", "note": "schema 5, lance_store 5. Only query_router (1) broke this — context pressure, not model weakness."},
+    "commentary_coherence": {"avg": 2.2, "n": 6, "trend": "improving_conditionally", "note": "lance_store scored 4 — FIRST update. Hypothesis: Qwen updates commentary when existing comments are semantically rich ([SYSTEM FIT]/[WHY]/[TRADEOFF] markers). Schema scored 1. Pattern: rich existing commentary → updated; sparse → stale."},
+    "commentary_why_accuracy": {"avg": 5.0, "n": 1, "trend": "unknown"},
+    "commentary_algorithm_accuracy": {"avg": 5.0, "n": 1, "trend": "unknown"},
+    "commentary_tradeoff_accuracy": {"avg": 4.0, "n": 1, "trend": "unknown"},
+    "commentary_pipeline_fit": {"avg": 5.0, "n": 1, "trend": "unknown"},
+    "commentary_risk_accuracy": {"avg": 4.0, "n": 1, "trend": "unknown"},
+    "commentary_conciseness": {"avg": 4.0, "n": 1, "trend": "unknown"}
+  },
+  "training_priority_ranking": [
+    {"dimension": "commentary_coherence", "priority_score": 14.0, "reason": "Score 2 avg × weight 2.0. Doesn't update commentary after refactoring. Consistent weakness."},
+    {"dimension": "hallucination_resistance", "priority_score": 12.0, "reason": "Avg 3.5 but high variance (1 on corpus_profiler, 5 on chunker). Prompt fix helped enormously. May not need training."},
+    {"dimension": "performance_awareness", "priority_score": 10.5, "reason": "Avg 2.5. Improved from 1→4 with better prompt. corpus_profiler was an outlier."},
+    {"dimension": "dead_code_detection", "priority_score": 6.0, "reason": "Avg 3.0. Hasn't found dead code in either module. May be that code is clean."},
+    {"dimension": "testing_awareness", "priority_score": 5.0, "reason": "Avg 2.5. Never suggests tests or testability improvements."},
+    {"dimension": "python_idioms", "priority_score": 4.5, "reason": "Avg 2.5. Improving but still misses modern patterns."},
+    {"dimension": "api_surface_stability", "priority_score": 0.0, "reason": "Avg 5.0. Perfect. No training needed."},
+    {"dimension": "commentary_why_accuracy", "priority_score": 0.0, "reason": "Avg 5.0. Perfect. Qwen excels at WHY explanations."},
+    {"dimension": "commentary_algorithm_accuracy", "priority_score": 0.0, "reason": "Avg 5.0. Perfect. Algorithm descriptions match code."}
+  ]
+}

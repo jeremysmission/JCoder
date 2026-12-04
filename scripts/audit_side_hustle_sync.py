@@ -12,10 +12,13 @@ from pathlib import Path
 from typing import Dict, Iterable, List
 
 
+# Defaults derive from this checkout: JCoder is the repo this file is in and
+# the Side Hustle project sits next to it.  Both stay overridable by env var.
+_THIS_REPO = Path(__file__).resolve().parents[1]
 DEFAULT_SIDE_HUSTLE_ROOT = Path(
-    os.environ.get("SIDE_HUSTLE_ROOT", "C:/Users/jerem/Side Hustle RAG Business"),
+    os.environ.get("SIDE_HUSTLE_ROOT", str(_THIS_REPO.parent / "Side Hustle RAG Business")),
 )
-DEFAULT_JCODER_ROOT = Path(os.environ.get("JCODER_ROOT", "C:/Users/jerem/JCoder"))
+DEFAULT_JCODER_ROOT = Path(os.environ.get("JCODER_ROOT", str(_THIS_REPO)))
 DEFAULT_SUMMARY_PATH = (
     DEFAULT_SIDE_HUSTLE_ROOT / "research" / "download_state" / "jcoder_sync_summary.json"
 )

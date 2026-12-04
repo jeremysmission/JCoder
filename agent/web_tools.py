@@ -11,10 +11,11 @@ Requires: httpx (already a project dependency).
 from __future__ import annotations
 
 import html
+import ipaddress
 import logging
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 import httpx
 
@@ -25,6 +26,31 @@ log = logging.getLogger(__name__)
 
 _USER_AGENT = "JCoder/1.0"
 _DDG_URL = "https://html.duckduckgo.com/html/"
+
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 5
+_MAX_FETCH_CHARS = 200_000        # ceiling for fetch_page's max_chars
+_MAX_RAW_HTML_CHARS = 5_000_000   # markup handed to the regex extractor
+
+
+def _is_private_host(host: str) -> bool:
+    """True for loopback, private, link-local and similar literal hosts.
+
+    Only the text of the host is examined; no DNS lookup is made, so a public
+    name that resolves to a private address is not detected here.
+    """
+    host = (host or "").strip().strip("[]").lower().rstrip(".")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
 
 # Regex patterns for HTML processing
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -123,12 +149,51 @@ class WebSearcher:
         return results
 
     def fetch_page(self, url: str, max_chars: int = 50_000) -> str:
-        """Fetch a web page and return extracted text, truncated to max_chars."""
-        self._guard(url)
+        """Fetch a web page and return extracted text, truncated to max_chars.
 
-        resp = self._client.get(url, follow_redirects=True)
+        Redirects are followed one hop at a time so that every hop passes the
+        same checks as the first URL: http(s) only, permitted by the network
+        gate, and never from a public host to a loopback/private address (a
+        page must not be able to point the agent at internal services).
+        """
+        try:
+            max_chars = int(max_chars)
+        except (TypeError, ValueError):
+            max_chars = 50_000
+        max_chars = max(1, min(max_chars, _MAX_FETCH_CHARS))
+
+        current = url
+        started_private: Optional[bool] = None
+        for _hop in range(_MAX_REDIRECTS + 1):
+            self._guard(current)
+            parts = urlsplit(current)
+            if parts.scheme.lower() not in ("http", "https"):
+                raise PermissionError(
+                    f"Only http and https URLs can be fetched: {current}")
+            private = _is_private_host(parts.hostname or "")
+            if started_private is None:
+                started_private = private
+                if private and self._gate is None:
+                    raise PermissionError(
+                        f"Refusing to fetch a loopback/private address "
+                        f"without a network policy: {current}")
+            elif private and not started_private:
+                raise PermissionError(
+                    f"Refusing redirect from a public host to a "
+                    f"loopback/private address: {current}")
+
+            resp = self._client.get(current, follow_redirects=False)
+            if resp.status_code not in _REDIRECT_STATUSES:
+                break
+            location = resp.headers.get("location")
+            if not location:
+                break
+            current = urljoin(current, str(location))
+        else:
+            raise PermissionError(f"Too many redirects fetching {url}")
+
         resp.raise_for_status()
-        text = _extract_text(resp.text)
+        text = _extract_text(resp.text[:_MAX_RAW_HTML_CHARS])
         if len(text) > max_chars:
             text = text[:max_chars] + "\n... [truncated]"
         return text

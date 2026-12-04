@@ -33,6 +33,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from core.config import JCoderConfig
 from core.evaluation_runner import EvalResult, run_eval
 from core.ledger import ExperimentLedger
+from core.recency import (DEFAULT_FLOOR, DEFAULT_HALF_LIFE_DAYS,
+                          DEFAULT_STRENGTH, parse_timestamp, rerank_by_recency)
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +184,16 @@ def _score(result: EvalResult) -> float:
     return result.retrieval_score_pct + result.answer_score_pct
 
 
+def _pareto_add(front: List[Dict[str, float]], result: EvalResult) -> None:
+    """Add a result unless it is dominated; drop the points it dominates."""
+    r, a = result.retrieval_score_pct, result.answer_score_pct
+    if any(p["retrieval"] >= r and p["answer"] >= a for p in front):
+        return
+    front[:] = [p for p in front
+                if not (r >= p["retrieval"] and a >= p["answer"])]
+    front.append({"retrieval": r, "answer": a})
+
+
 # ---------------------------------------------------------------------------
 # Evolver v2
 # ---------------------------------------------------------------------------
@@ -199,12 +211,51 @@ class Evolver:
     """
 
     def __init__(self, ledger: ExperimentLedger, out_dir: str,
-                 seed: int = 1337):
+                 seed: int = 1337,
+                 recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+                 recency_strength: float = DEFAULT_STRENGTH,
+                 recency_floor: float = DEFAULT_FLOOR):
         self.ledger = ledger
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.rng = random.Random(seed)
         self.knobs = _make_knobs()
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
+
+    def best_known(self, benchmark_path: Optional[str] = None,
+                   index_name: Optional[str] = None, since: Any = None,
+                   limit: int = 200) -> Optional[Dict[str, Any]]:
+        """Best knob values earlier runs in this ledger found, or None.
+
+        Runs are ranked by best score blended with age (an old result was
+        measured against an older index); optionally only one benchmark
+        file name, one index, or runs ``since`` a time (epoch, ISO, datetime).
+        """
+        cutoff = parse_timestamp(since)
+        bench = Path(benchmark_path).name if benchmark_path else None
+        runs = []
+        for rec in self.ledger.list_runs(limit=limit):      # newest first
+            m = rec.metrics_json if isinstance(rec.metrics_json, dict) else {}
+            best = m.get("best")
+            if (not isinstance(m.get("best_config"), dict) or not best
+                    or (cutoff is not None and
+                        (parse_timestamp(rec.created_ts) or 0.0) < cutoff)
+                    or (bench and m.get("benchmark") != bench)
+                    or (index_name and m.get("index_name") != index_name)):
+                continue
+            runs.append((float(best.get("retrieval_score_pct", 0.0))
+                         + float(best.get("answer_score_pct", 0.0)), rec))
+        if not runs:
+            return None
+        _blended, (score, rec) = rerank_by_recency(
+            runs, score_of=lambda run: run[0],
+            time_of=lambda run: run[1].created_ts,
+            half_life_days=self.recency_half_life_days,
+            strength=self.recency_strength, floor=self.recency_floor)[0]
+        return {"run_id": rec.run_id, "created_ts": rec.created_ts, "score": score,
+                "best_config": dict(rec.metrics_json["best_config"])}
 
     def run(
         self,
@@ -219,6 +270,7 @@ class Evolver:
         elite_count: int = 2,
         mock: bool = False,
         label: str = "evolver",
+        resume: bool = False,
     ) -> Dict[str, Any]:
         """
         Run the adaptive evolution loop.
@@ -226,20 +278,35 @@ class Evolver:
         New params vs v1:
             stagnation_limit: reset sigmas after this many stale iterations
             elite_count: carry this many top configs to next generation
+            resume: also evaluate the best knob values earlier runs found
+                (best_known) and search from them if they beat the baseline
         """
+        candidates_per_iter = max(1, candidates_per_iter)
+        # A repeat of an already measured config used to cost a full run.
+        measured: Dict[Tuple[int, ...], EvalResult] = {}
+
+        def _eval(cfg: JCoderConfig) -> EvalResult:
+            key = tuple(k.getter(cfg) for k in self.knobs)
+            if key not in measured:
+                measured[key] = run_eval(
+                    config=cfg, build_pipeline_fn=build_pipeline_fn,
+                    benchmark_path=benchmark_path, index_name=index_name,
+                    mock=mock)
+            return measured[key]
+
         # --- baseline ---
-        baseline = run_eval(
-            config=config,
-            build_pipeline_fn=build_pipeline_fn,
-            benchmark_path=benchmark_path,
-            index_name=index_name,
-            mock=mock,
-        )
+        baseline = _eval(config)
         best_cfg = copy.deepcopy(config)
         best = baseline
         baseline_score = _score(baseline)
 
-        run_id = f"{int(time.time())}_{label}"
+        # Two runs in one second used to share an id (files overwritten,
+        # ledger row ignored).
+        base_id = run_id = f"{int(time.time())}_{label}"
+        attempt = 1
+        while (self.out_dir / run_id).exists():
+            attempt += 1
+            run_id = f"{base_id}_{attempt}"
         run_root = self.out_dir / run_id
         run_root.mkdir(parents=True, exist_ok=True)
 
@@ -258,6 +325,22 @@ class Evolver:
             "answer": baseline.answer_score_pct,
         }]
 
+        # --- resume: seed the search with what earlier runs learned ---
+        resumed_from = None
+        known = self.best_known(benchmark_path, index_name) if resume else None
+        if known:
+            seed_cfg = copy.deepcopy(config)
+            for knob in self.knobs:
+                value = known["best_config"].get(knob.name)
+                if isinstance(value, (int, float)):
+                    knob.setter(seed_cfg, max(knob.lo, min(knob.hi, int(value))))
+            seed_res = _eval(seed_cfg)
+            _pareto_add(pareto_front, seed_res)
+            if _score(seed_res) > baseline_score:
+                resumed_from = known["run_id"]
+                best_cfg, best = seed_cfg, seed_res
+                elites.insert(0, (copy.deepcopy(seed_cfg), seed_res))
+
         # --- loop ---
         history: List[Dict[str, Any]] = []
         stagnation_counter = 0
@@ -274,13 +357,7 @@ class Evolver:
                     parent_cfg = best_cfg
 
                 cand_cfg = _adaptive_mutate(parent_cfg, self.rng, self.knobs)
-                res = run_eval(
-                    config=cand_cfg,
-                    build_pipeline_fn=build_pipeline_fn,
-                    benchmark_path=benchmark_path,
-                    index_name=index_name,
-                    mock=mock,
-                )
+                res = _eval(cand_cfg)
                 cand_results.append((cand_cfg, res))
 
                 # Update adaptive stats
@@ -294,17 +371,9 @@ class Evolver:
             top_score = _score(top_res)
             best_score = _score(best)
 
-            # Update Pareto front
-            new_point = {
-                "retrieval": top_res.retrieval_score_pct,
-                "answer": top_res.answer_score_pct,
-            }
-            if not any(
-                p["retrieval"] >= new_point["retrieval"]
-                and p["answer"] >= new_point["answer"]
-                for p in pareto_front
-            ):
-                pareto_front.append(new_point)
+            # Update Pareto front (every candidate, not only the top sum)
+            for _cfg, cand_res in cand_results:
+                _pareto_add(pareto_front, cand_res)
 
             # Knob stats snapshot for diagnostics
             knob_stats = {
@@ -361,6 +430,7 @@ class Evolver:
         # --- distill ---
         summary = {
             "run_id": run_id,
+            "resumed_from": resumed_from,
             "baseline": asdict(baseline),
             "best": asdict(best),
             "best_config": {k.name: k.getter(best_cfg) for k in self.knobs},
@@ -428,6 +498,10 @@ class Evolver:
                 "baseline": asdict(baseline),
                 "best": asdict(best),
                 "pareto_front": pareto_front,
+                # Read back by best_known(): what the run actually found.
+                "best_config": summary["best_config"],
+                "benchmark": Path(benchmark_path).name,
+                "index_name": index_name,
             },
             git_commit=_git_commit_hash(),
         )

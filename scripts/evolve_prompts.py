@@ -42,6 +42,13 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _data_path(relative: str) -> str:
+    """Self-learning databases live under the JCoder data root (JCODER_HOME,
+    else the checkout), where the CLI keeps them -- not under the cwd."""
+    from core.paths import resolve_data_path
+    return resolve_data_path(relative)
+
+
 def _load_eval_queries(eval_set_path: str, max_queries: int = 50) -> List[str]:
     """Load evaluation questions from the eval set JSON."""
     path = Path(eval_set_path)
@@ -62,24 +69,39 @@ def _load_failure_examples(telemetry_db: str, limit: int = 20) -> List[Dict[str,
         return []
     try:
         conn = sqlite3.connect(str(db_path))
-        cur = conn.execute(
-            "SELECT query, answer FROM query_events "
-            "WHERE confidence < 0.4 "
-            "ORDER BY timestamp DESC LIMIT ?",
-            (limit,),
-        )
-        rows = cur.fetchall()
-        conn.close()
+        try:
+            # core/telemetry.py names these columns query_text and
+            # answer_snippet.  This used to select "query, answer", which the
+            # real table does not have; the error was swallowed, so evolution
+            # never saw a single failure example.  The old names are still
+            # accepted for databases that have them.
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(query_events)")}
+            q_col = "query_text" if "query_text" in cols else "query"
+            a_col = "answer_snippet" if "answer_snippet" in cols else "answer"
+            cur = conn.execute(
+                f"SELECT {q_col}, {a_col} FROM query_events "
+                "WHERE confidence < 0.4 "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (limit,),
+            )
+            rows = cur.fetchall()
+        finally:
+            conn.close()
         return [{"query": r[0], "bad_answer": (r[1] or "")[:200]} for r in rows]
-    except Exception:
+    except sqlite3.Error as exc:
+        print(f"[WARN] Could not read failure examples from {db_path}: {exc}")
         return []
 
 
 def _default_seed_prompt() -> str:
     """Load the current code prompt from agent/prompts.py."""
     try:
-        from agent.prompts import CODE_SYSTEM_PROMPT
-        return CODE_SYSTEM_PROMPT
+        # agent/prompts.py has no CODE_SYSTEM_PROMPT; the prompt used for
+        # mode "code" is CODE_GROUNDED_PROMPT.  With the old name the import
+        # always failed and evolution silently started from the fallback
+        # text below instead of the prompt that is actually in use.
+        from agent.prompts import CODE_GROUNDED_PROMPT
+        return CODE_GROUNDED_PROMPT
     except ImportError:
         return (
             "You are an expert coding assistant. Answer questions about code "
@@ -102,7 +124,8 @@ def run_evolution(
     from core.config import load_config
     from core.prompt_evolver import PromptEvolver
 
-    config = load_config()
+    # A dry run talks to no model: do not resolve (and probe) a provider.
+    config = load_config(resolve_provider=not dry_run)
     prompt_text = seed_prompt or _default_seed_prompt()
     queries = _load_eval_queries(eval_set_path)
 
@@ -118,7 +141,8 @@ def run_evolution(
         print("[OK] Dry run -- exiting before evolution.")
         return {"dry_run": True, "queries": len(queries)}
 
-    runtime = Runtime(config.model, timeout=120)
+    # JCoderConfig has no "model" attribute: the chat model is config.llm.
+    runtime = Runtime(config.llm, timeout=120)
 
     # Build eval function: use prompt as system_prompt, score the answer
     def eval_fn(candidate_prompt: str, query: str) -> float:
@@ -136,13 +160,13 @@ def run_evolution(
         except Exception:
             return 0.0
 
-    failures = _load_failure_examples("_telemetry/agent_events.db")
+    failures = _load_failure_examples(_data_path("_telemetry/agent_events.db"))
     print(f"[OK] Loaded {len(failures)} failure examples for extend mutations")
 
     evolver = PromptEvolver(
         runtime=runtime,
         eval_fn=eval_fn,
-        db_path="_prompt_evo/lineage.db",
+        db_path=_data_path("_prompt_evo/lineage.db"),
     )
 
     print(f"[OK] Starting evolution at {_timestamp()}")
@@ -157,6 +181,8 @@ def run_evolution(
     )
 
     elapsed = time.time() - t0
+    # PromptEvolver has no close(); the HTTP client belongs to the runtime.
+    runtime.close()
 
     # Save results
     out_dir = Path(output_dir)
@@ -169,10 +195,9 @@ def run_evolution(
         "champion_score": result.champion.avg_score,
         "generations_run": result.generations_run,
         "total_evaluations": result.total_evaluations,
-        "kept": result.kept_count,
-        "discarded": result.discarded_count,
+        "total_candidates": result.total_candidates,
+        "champion_mutation": result.champion.mutation_type,
         "score_history": result.score_history,
-        "operator_stats": result.operator_stats,
         "elapsed_s": round(elapsed, 1),
     }
     report_path = out_dir / f"evolution_{ts}.json"
@@ -186,16 +211,12 @@ def run_evolution(
 
     print(f"[OK] Evolution complete in {elapsed:.1f}s")
     print(f"[OK] Champion score: {result.champion.avg_score:.3f}")
-    print(f"[OK] Kept: {result.kept_count}, Discarded: {result.discarded_count}")
-    print(f"[OK] Operator stats:")
-    for op, stats in result.operator_stats.items():
-        print(f"  {op}: mean={stats['mean']:.3f}, "
-              f"keep_rate={stats['keep_rate']:.3f}, "
-              f"uses={stats['total_uses']}")
+    print(f"[OK] Candidates: {result.total_candidates}, "
+          f"evaluations: {result.total_evaluations}, "
+          f"champion from: {result.champion.mutation_type or 'seed'}")
     print(f"[OK] Report: {report_path}")
     print(f"[OK] Champion: {champion_path}")
 
-    evolver.close()
     return report
 
 
@@ -231,14 +252,24 @@ def main():
             print(f"[FAIL] Seed prompt file not found: {args.seed_prompt}")
             sys.exit(1)
 
-    run_evolution(
-        eval_set_path=args.eval_set,
-        generations=args.generations,
-        evals_per_candidate=args.evals_per_candidate,
-        seed_prompt=seed,
-        output_dir=args.output_dir,
-        dry_run=args.dry_run,
-    )
+    try:
+        run_evolution(
+            eval_set_path=args.eval_set,
+            generations=args.generations,
+            evals_per_candidate=args.evals_per_candidate,
+            seed_prompt=seed,
+            output_dir=args.output_dir,
+            dry_run=args.dry_run,
+        )
+    except Exception as exc:
+        # A provider error (JCoder detached, an unusable profile) is the
+        # message itself and exit status 2 -- never a traceback, never a
+        # fallback server.
+        from core.providers import ProviderError
+        if isinstance(exc, ProviderError):
+            from scripts.provider_cli import provider_error_exit
+            provider_error_exit(exc)
+        raise
 
 
 if __name__ == "__main__":

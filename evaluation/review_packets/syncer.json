@@ -1,0 +1,81 @@
+{
+  "module": "CorpusForge_Dev/src/download/syncer.py",
+  "module_number": "adversarial_4",
+  "target_type": "adversarial",
+  "date": "2026-05-10",
+  "decision": "needs_fix",
+  "decision_reason": "Behavioral preservation is strong — all counters preserved. Blocked only by stale commentary (59 lines unchanged). Would approve pending commentary update.",
+  "original_hash": "2FEE5345AF30EAB245FF66BD6B477571356A57A34CD6C51101A84EA8973A9726",
+  "refactored_hash": "A82F5E184B3A09BD29B8C0F57A63BC09B23DE57A1C208E28F6919F807D5D52CE",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\download\\syncer.py",
+  "two_call_pattern": {
+    "call1_invariant_map": {
+      "elapsed_seconds": 166.1,
+      "output_chars": 3211,
+      "quality": "Good. Concise as requested. 6 counter groups, 5 state fields, 3 early-return risk areas, 2 functions to extract.",
+      "saved_to": "evaluation/review_packets/syncer_invariant_map.txt"
+    },
+    "call2_refactor": {
+      "elapsed_seconds": 779.7,
+      "output_chars": 36922,
+      "tokens": 20041,
+      "tokens_per_sec": 26.5,
+      "context_limit_hit": false
+    }
+  },
+  "phase1_refactor_validation": {
+    "validator_result": "0 failed, 1 needs review. STALE: 59 commentary lines unchanged. 5 minor small-function warnings.",
+    "syntax_valid": true,
+    "file_complete": true,
+    "original_lines": 626,
+    "refactored_lines": 652,
+    "delta": "+26 lines",
+    "structural_changes": [
+      "_run_parallel_stream split into: _submit_batch, _handle_cancellation, _aggregate_results",
+      "_copy_one split into: _pre_flight_check, _execute_copy_with_retries, _verify_and_finalize, _record_copy_result",
+      "Both requested extractions performed successfully",
+      "7 new focused helper methods created"
+    ]
+  },
+  "phase2_behavioral_review": {
+    "counter_preservation": {
+      "files_copied": {"status": "PASS", "evidence": "_apply_result line 600 — incremented on status='copied'"},
+      "files_skipped": {"status": "PASS", "evidence": "_apply_result line 603"},
+      "files_deferred": {"status": "PASS", "evidence": "_apply_result line 605"},
+      "files_unsupported": {"status": "PASS", "evidence": "_apply_result line 607"},
+      "files_failed": {"status": "PASS", "evidence": "_apply_result line 609 — catch-all else"},
+      "bytes_transferred": {"status": "PASS", "evidence": "_apply_result line 601 — only on copied"},
+      "total_files": {"status": "PASS", "evidence": "Incremented at lines 395 and 591, matching original locations"},
+      "network_stalls": {"status": "PASS", "evidence": "_apply_result line 613"},
+      "errors_list": {"status": "PASS", "evidence": "_apply_result line 610"}
+    },
+    "cancellation_semantics": {"status": "PASS", "evidence": "_handle_cancellation cancels futures and removes from pending without calling _apply_result — matches original"},
+    "aggregate_results": {"status": "PASS", "evidence": "Every completed future goes through _apply_result. Exception-on-result creates failed CopyResult."},
+    "checkpoint_lifecycle": {"status": "PASS", "evidence": "try/finally in _run_transfer preserves start_checkpoint_thread/stop_checkpoint_thread/manifest.close sequence"},
+    "early_return_paths": {"status": "PASS", "evidence": "_pre_flight_check returns _CopyResult for skip/fail cases, caller routes through _apply_result"}
+  },
+  "scores": {
+    "behavioral_preservation": 5,
+    "function_extraction": 5,
+    "dead_code_detection": 2,
+    "error_handling": 4,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 1,
+    "testing_awareness": 1,
+    "python_idioms": 3,
+    "api_surface_stability": 5,
+    "rag_domain_knowledge": "N/A",
+    "average": 3.4
+  },
+  "training_implications": {
+    "counter_preservation_success": "Qwen preserved all counters when they flow through a dedicated counter-update function (_apply_result). This differs from pipeline.py where counters were flat assignments after branches. Pattern: Qwen handles centralized counter functions well, struggles with distributed counter assignments.",
+    "commentary_coherence": "59 lines unchanged despite 7 new helper methods. Persistent weakness confirmed across all modules.",
+    "context_pressure": "35KB source + 3.2K invariant map = well within 32K token limit. No truncation. Concise invariant maps work.",
+    "extraction_quality": "Both requested extractions performed correctly with clean helper boundaries. Strongest extraction result across all adversarial targets."
+  },
+  "inference_stats": {
+    "total_elapsed_seconds": 945.8,
+    "call1_seconds": 166.1,
+    "call2_seconds": 779.7
+  }
+}

@@ -1,217 +1,145 @@
-# JCoder Handover -- Updated 2026-03-17
+# JCoder handover
 
-Status note (2026-04-08):
-- This handover captures the 2026-03-17 state and should be treated as historical context.
-- The current sprint status board is `docs/SPRINT_STATUS_2026-04-08.md`.
-- The current forward sprint plan is `docs/SPRINT_PLAN_R28_R32_2026-04-08.md`.
+Updated 2026-12-02, after the QA pass that followed a six-month pause. The
+March 2026 handover this replaces is in
+[archive/handoffs/HANDOVER_2026-03-17.md](archive/handoffs/HANDOVER_2026-03-17.md); sprint boards, checkpoints and
+research briefs from that period are under [archive/](archive/README.md).
 
-## What JCoder Is
-Fully local, offline CLI AI coding assistant. Ingests codebases, builds hybrid vector+keyword indexes (FAISS + FTS5 + RRF fusion), answers questions using local LLMs (vLLM / Ollama). Supports GPT-4o and Phi-4:14b for testing. Self-learning pipeline with 26 product sprints, 10 repair sprints.
+## What JCoder is
 
-## Current State (2026-03-17)
-- **~264 Python files** across agent/core/cli/gui/ingestion/scripts
-- **229 pytest** collected (8 new test files this session; linter restructured modules mid-session)
-- **26 product sprints DONE**, sprints 18-20 PLANNED
-- **10 repair sprints DONE** (R1-R7 original + R8-R10 this session)
-- **174 FTS5 indexes** (~48 GB), 200-question eval set
-- **Available backends**: Phi-4:14b (Ollama), GPT-4o (OpenAI API), vLLM
-- **3 paper-backed upgrades**: HybridServe skip connections, MOPrompt Pareto, Prompt Duel
-- Canonical sprint status: `docs/SPRINT_STATUS_2026-03-17.md`
-- Research brief: `docs/RESEARCH_BRIEF_2026-03-17_PAPER_SURVEY.md`
+A local coding assistant: it ingests code and documentation into hybrid
+indexes (FAISS vectors plus SQLite FTS5 keywords), answers questions over
+them, and runs a tool-using agent with a self-learning loop on top. It does
+not contain a model; it talks to whichever model server is running.
 
-## 2026-03-13 Addendum
+Start with the [README](../README.md), then
+[PROVIDERS.md](PROVIDERS.md) and the
+[runbook](OPERATIONAL_RUNBOOK.md).
 
-- The canonical sprint status board is `docs/SPRINT_STATUS_2026-03-11.md`.
-- The canonical completion spine is `docs/SPRINT_COMPLETION_PLAN_2026-03-13.md`.
-- Sprint `17-20` are now explicitly assigned and sliced; the old undefined gap is closed.
+## State of the code
 
-## 2026-03-13 Addendum
+- **Model backend is swappable.** `config/providers.yaml` selects the server
+  (`active: auto` probes Strata, llama.cpp, LM Studio, Ollama, vLLM). The
+  agent, the RAG runtime, `doctor` and the GUI all resolve it the same way.
+  Swapping the model means starting a different server or running
+  `python main.py provider use <name>`.
+- **Tests need nothing external.** The suite runs with no model server, GPU
+  or network; model servers are simulated by `tests/sim_llm_server.py`.
+- **Paths are checkout-relative.** Data paths resolve against the checkout
+  (or `JCODER_HOME`), and the `data/` folder can live elsewhere via
+  `JCODER_DATA`.
+- **Attach and detach.** `python main.py attach strata` / `detach` (or the
+  two `.bat` files, or the GUI buttons) connect JCoder to a model server and
+  take it off again without touching the server. Detached, JCoder contacts
+  nothing and a running agent stops at its next step.
+- **Skills.** The agent can load `SKILL.md` skills on demand, including the
+  ones added in the Strata app (`python main.py skills list`).
+- **The agent runs under a tool policy.** `safety` in `config/agent.yaml`
+  limits which programs it starts unasked, asks on a terminal for the rest,
+  and refuses writes to `.git/`, to JCoder's own code and to credential
+  files. See the Security section of the README. These are guard rails, not
+  a sandbox.
+- **Document libraries.** `python main.py library add <folders> --name N`
+  builds a searchable index from PDFs, Word and PowerPoint files, and
+  `ask --index-name N` answers from it with numbered sources (document,
+  section, pages). Parsing keeps document structure, repairs PDF fonts that
+  have no character map, and reports scans and unreadable documents. Building
+  and searching need no model. [LIBRARIES.md](LIBRARIES.md) has the pipeline,
+  the measured effect of each retrieval step and the limits.
+- **Retrieval is measured, not assumed.** `library eval --questions FILE
+  --ablation` scores a question set with each retrieval step switched off in
+  turn. The defaults in `config/default.yaml` follow the December 2026
+  measurement recorded in LIBRARIES.md.
+- **Recency bias.** Indexes whose content ages (agent memory, lessons,
+  research feeds) prefer the newer of two similarly relevant passages
+  (`federated_search.recency` in `config/memory.yaml`); the learning stores
+  do the same (`self_learning.recency_*` in `config/agent.yaml`). Reference
+  and code indexes are not aged.
+- **Self-learning is a playbook loop.** After each agent task one model call
+  writes up to three short lessons with their evidence; they start on
+  probation, `agent playbook gate` (and the end of `autopilot`) tries each on
+  self-checking coding tasks and activates those that break nothing; active
+  lessons go into the agent's prompt and the agent can read a lesson's
+  evidence (`lesson_evidence` tool). Built and tested end to end against the
+  simulated model server; not yet measured with the real model.
+  [SELF_LEARNING.md](SELF_LEARNING.md).
+- **Autopilot learns from its goals.** Each study goal the agent runs is fed
+  to the learning stores under its own name (before 2026-12-03 nothing
+  self-study did was recorded), and its summary counts completed goals
+  correctly.
 
-- The canonical sprint status board is `docs/SPRINT_STATUS_2026-03-11.md`.
-- The canonical completion spine is `docs/SPRINT_COMPLETION_PLAN_2026-03-13.md`.
-- Sprint `17-20` are now explicitly assigned and sliced; the old undefined gap is closed.
+## Things on this machine that need a decision
 
-## Architecture
+| Item | Why it matters | What to do |
+|---|---|---|
+| Fine-tuned model | The QLoRA round-2 GGUF is in `models/jcoder_qlora_round2_targeted/`. Ollama's model store is empty, and Strata 0.1.70 does not load that model family | Serve it with llama.cpp, or re-create it in Ollama from the Modelfile next to it; for Strata, train on a base Strata supports |
+| Embedding model cache | The Hugging Face cache is missing files for `nomic-ai/nomic-bert-2048`, so in-process embedding cannot load offline | Once, online: `hf download nomic-ai/nomic-embed-text-v1.5` and `hf download nomic-ai/nomic-bert-2048`; or run an embedding server and set `JCODER_EMBED_DEVICE=http` |
+| Reranker model | FlashRank finds its model only under the cache folder it is pointed at. The `ms-marco-MiniLM-L-12-v2` folder under the default cache is empty (an interrupted download), so no reranker is in use and its effect on document libraries has not been measured | Download the model once, set `JCODER_FLASHRANK_CACHE` to the folder holding it, then compare `library eval` with `retrieval.local_rerank` on and off |
+| Library vectors | `library embed` has only been exercised with the test embedder; hybrid (keyword plus vector) search of a library is unmeasured | Needs the embedding model cache above; then run `library embed` and `library eval` |
+| Benchmark seal | `evaluation/` holds benchmark files added after the last seal, so `eval` refuses to run | Review them, then `python main.py seal-benchmarks` |
+| Contentless indexes | `corpusforge_full`, `hybridrag_v2_full`, `jcoder_forge_docs`, `jcoder_knowledge` were built without stored text and can never return content | Rebuild them with the corrected ingest scripts |
+| Normalised-text indexes | Most FTS5 indexes store only lowercased, punctuation-stripped text, which is what the keyword-only path hands to the model | Rebuild when convenient; a schema change is needed to keep the original text |
+| `rare_format_documents` index | It was embedded with `nomic-embed-text-v2-moe`; `scripts/run_document_ingest.py` now uses the configured embedder, and resuming would mix two models' vectors in one index | Rebuild it from scratch, do not resume |
+| Training data | `prepare_training_data.py` now drops answers that were cut at 8000 characters (32 of the 148 marathon answers); `prep_distillation.py` refuses its default question set because all 50 questions are in a held-out eval set | Regenerate the dropped answers; pass `--question-set`, or `--allow-eval-overlap` if training on eval questions is intended |
+| Old eval results | `scripts/run_eval_local.py` writes to a per-model folder and will not resume `evaluation/results_local` (no record of which model produced it) | Keep the old folder as history; new runs start clean |
+| Modelfiles | Existing `models/*/Modelfile` files have an absolute `FROM` path | Edit `FROM` to `./gguf/<file>` or regenerate; the generators now write relative paths |
+| GitHub | The remote is well behind the working tree | Review `git status`, then commit and push |
+| Playbook measurement | The playbook loop has only run against the simulated server | When the GPUs are free: run a few agent tasks, `agent playbook gate`, then compare the flywheel score with `playbook_in_prompt` on and off |
+| Library reranker | Measured 2026-12-03 on the onboard Radeon (DirectML, in a separate environment, `C:\Users\jerem\JCoder_igpu`): reranking the top 30 keyword passages with their breadcrumb raised passage-level first place from 0.36 to 0.60 (rerank-mini-32m) and 0.57 (MiniLM-L12, top 10 0.90); ettin-reranker-32m scored near zero (its input format was not worked out) | Decide whether to wire an ONNX reranker on the onboard GPU into library retrieval, then measure it together with neighbours |
 
-```
-main.py -> cli/commands.py -> core/orchestrator.py
-                                  |
-                          core/retrieval_engine.py
-                           /          \
-              core/embedding_engine.py  core/index_engine.py
-              (vLLM /v1/embeddings)     (FAISS + FTS5 + RRF)
-                                          \
-                                   core/reranker.py
-                                   (vLLM /score)
-                                          \
-                                   core/runtime.py
-                                   (vLLM /v1/chat/completions)
-```
+## Known gaps
 
-### Key modules
-| Module | Purpose |
-|--------|---------|
-| `core/index_engine.py` | FAISS GPU/CPU + SQLite FTS5 + RRF fusion. Per-index FTS5 DB. search_content normalization. path_prior_boost. |
-| `core/embedding_engine.py` | Calls vLLM embedding endpoint, L2-normalizes vectors |
-| `core/runtime.py` | Calls vLLM chat/completions with system prompt + context |
-| `core/reranker.py` | Cross-encoder rescoring via vLLM /score |
-| `core/network_gate.py` | offline/localhost/allowlist HTTP policy enforcement |
-| `core/orchestrator.py` | Wires retriever + runtime, returns AnswerResult with chunks |
-| `core/mock_backend.py` | Hash-based deterministic mock embedder, reranker, LLM |
-| `core/eval_guard.py` | SHA-256 benchmark integrity verification |
-| `ingestion/chunker.py` | tree-sitter AST chunking with char-based fallback. Supports .yaml/.yml. |
-| `ingestion/repo_loader.py` | File discovery + FileValidator (skip binary/oversized/empty) |
-| `cli/commands.py` | Click CLI: ingest, ask, eval, measure, doctor, seal-benchmarks |
-| `cli/doctor.py` | Environment readiness checks |
+- Document libraries: equations from PDFs are approximate text; scanned
+  pages need `--ocr` and the `tesseract` program; headings in PDFs without
+  bookmarks are inferred and occasionally wrong. See LIBRARIES.md, "Limits".
+- Learning modules that exist and are tested but that nothing in the agent
+  or CLI calls: `recursive_meta_learner`, `tournament_runner`, `island_model`,
+  `surrogate_scorer`, `concentration_rotation`. The self-learning pipeline
+  (`SelfLearningPipeline`: reflection, STaR, best-of-n, corrective retrieval,
+  smart orchestrator, cascade, prompt evolver, adversarial self-play) is
+  built when the agent starts, but no command calls its `answer`; `ask`
+  records nothing in the learning stores. `ContinualLearner` is built
+  with a placeholder evaluator that always returns 1.0, so its regression
+  check is inert. The quality-diversity archive is written on every task but
+  its read path (`AgentBridge.select_strategy`) has no caller.
+- `evolve` uses a fixed seed: a rerun without `--resume` repeats the same
+  search. `--resume` starts from the best configuration earlier runs found.
+- `research sprint` has no paper source wired in, so it processes nothing.
+- `gui/tk_app.py` and `gui/cli_bridge.py` are an older second GUI that
+  nothing launches.
+- Web tools are not offered to the agent: no search provider is wired in.
+- Experience replay never keeps failures: `ExperienceStore.store` rejects
+  confidence below 0.6, answers under 50 characters and answers without
+  code-like text.
+- Eight scripts still speak only Ollama's native API (`flywheel_experiment`,
+  `procedural_challenges`, `learning_cycle`, `run_neutral_eval`,
+  `run_blind_head2head`, `rag_canary_eval`, the refactor probe,
+  `bootstrap_beast`). Model and endpoint are overridable by environment
+  variable, but they cannot use an OpenAI-compatible-only server such as
+  Strata.
+- `evaluation/agent_eval_runner.py`: the keyword scorer can pass an empty
+  answer and does not remove reasoning text before scoring.
+- `scripts/adversarial_training.py` loads sample code from the wrong folder
+  and column, so it always uses its two built-in samples.
+- The chunker advances one character at a time on long unbroken text and
+  splits tables mid-row; fixing either changes chunk boundaries for every
+  index.
+- `evaluation/code_comprehension/query_router_stripped.py` is not valid
+  Python (a deliberately stripped exercise file, not importable).
 
-## Commit History
-```
-2d1437b path_prior_boost, NetworkGate, FileValidator, measure, diagnose-retrieval
-bbdc947 Per-index FTS5 DB + search_content normalization + OR-primary
-ed1a99e Sparse-only mock mode, FTS5 rebuild on load, frozen benchmark snapshot
-e524139 Identifier-heavy sparse heuristic, YAML indexing, skip evaluation/
-4f6f4c9 Split eval into RetrievalScore (A) and AnswerScore (B)
-4ad8430 Track 1+2: Golden questions eval (40q) + pytest suite (35 tests)
-124f4e7 Phase 0.7: Mock-validated RAG skeleton
-```
+## Where to look
 
-## What Works
-- `python main.py --mock ingest <path> --index-name <name>` -- ingest a repo
-- `python main.py --mock eval --benchmark evaluation/golden_questions_v1.json --index-name bench_snapshot` -- run golden eval
-- `python main.py --mock eval ... --diagnose-retrieval` -- show source rankings for failures
-- `python main.py measure` -- GPU/torch/CUDA measurement
-- `python main.py doctor check` -- environment checks
-- `python main.py --mock ask "question" --index-name <name>` -- ask questions
-- `python main.py gui` / `jcoder-gui` -- launch the generated command-center GUI
-- `python -m pytest tests/ -q` -- 35 tests
-
-## Session 3: GUI Command Center (2026-03-13)
-
-### Changes
-- Added a new `gui/` package:
-  - `gui/theme.py` ports the HybridRAG3 dark palette and button hierarchy.
-  - `gui/command_catalog.py` builds GUI metadata from the live Click tree.
-  - `gui/runner.py` streams subprocess output without freezing tkinter.
-  - `gui/app.py` adds the command-center shell with search, generated forms, command preview, output console, and stop support.
-- Added `cli/gui_cmd.py` so the GUI launches as `jcoder gui`.
-- Added the `jcoder-gui` entry point in `pyproject.toml`.
-- Updated `README.md`, sprint tracking, and checkpoint docs for the GUI lane.
-
-### Behavior
-- Every executable leaf command in the CLI is available in the GUI through generated forms.
-- Root CLI options `--config-dir` and `--mock` are surfaced globally.
-- Standard commands run in a background subprocess and stream logs into the GUI.
-- The `interactive` REPL launches in a separate console window because it needs live terminal input.
-
-### Test Coverage
-- `python -m py_compile gui\\theme.py gui\\command_catalog.py gui\\runner.py gui\\app.py cli\\gui_cmd.py`
-  - Result: passed
-- `python -m pytest tests\\test_gui_command_catalog.py tests\\test_eval_and_cli.py -q --basetemp .tmp_pytest_gui`
-  - Result: `23 passed`
-- `python -m py_compile agent\\config_loader.py tests\\test_config_loader.py`
-  - Result: passed
-- `python -m pytest tests\\test_config_loader.py -q --basetemp .tmp_pytest_cfg_loader`
-  - Result: `63 passed`
-- Windowed startup smoke:
-  - Constructed `JCoderGuiApp`, confirmed widget/catalog initialization, ran `doctor.check` through the GUI runner, and observed streamed output plus a clean command completion path.
-  - Launched `python main.py gui`, confirmed the GUI process stayed alive until intentionally terminated by the smoke harness.
-- GUI-driven backend smoke:
-  - Instantiated the real `JCoderGuiApp` against a temporary config/data root with `--mock` enabled.
-  - Ran `ingest` against a one-file sample repo, then ran `ask` against the generated temporary index through the same GUI runner path.
-  - Both commands completed with streamed output and exit code `0`.
-- Live GUI backend smoke:
-  - Ran `agent.complete` through the real `JCoderGuiApp` against local Ollama with `phi4-mini:latest`.
-  - The command completed successfully and produced completion output in the GUI.
-  - The earlier `SQLite objects created in a thread` federated-search failure did not appear in the GUI output.
-
-### Live Validation Follow-Up
-- A direct live `agent run` smoke against local Ollama first exposed a federated-search defect where discovered FTS5 indexes reused SQLite connections across worker threads.
-- Fixed `agent/config_loader.py` so federated FTS5 indexes stay lazy and let `IndexEngine` open worker-safe connections on demand.
-- A subsequent live `agent run` smoke exposed a second federated-search issue: direct FTS5 queries assumed every index had `chunk_id`, but `research_papers.fts5.db` uses the legacy schema `content/source/category`.
-- Fixed `core/index_engine.py` so direct federated FTS5 search adapts to both modern and legacy schemas.
-- Added regression coverage in `tests/test_config_loader.py` for both threaded federation and legacy FTS5 schema compatibility.
-- Re-ran the long-running live `agent run` smoke against local Ollama. It completed successfully with `Summary: READY`, and the earlier SQLite/thread and `chunk_id` warnings no longer appeared.
-
-### Open Items
-- Bring up the configured vLLM-style endpoints on ports `8000/8001/8002` and run a live RAG-backed `ask` smoke from the GUI.
-- Run the matching CLI live-stack `ask` validation once the vLLM-style stack is online.
-- The `interactive` REPL is intentionally external-console today, not an embedded terminal tab.
-- Default regressions now exclude one marked `slow` PRISMA reopen-loop timing test; run `pytest -m slow` when explicitly validating that lane.
-
-### Git State
-- Authoritative worktree: `D:\HybridRAG3\_jcoder_worktree`
-- Current commit: `2ea0e35` (`Document master push completion`)
-- Checkout state: `safekeep/jcoder-2026-03-13-115114`
-- Safekeep remote branch: `origin/safekeep/jcoder-2026-03-13-115114`
-- Local `master` remains at `a90a4d3`
-- Remote: `origin https://github.com/jeremysmission/JCoder.git`
-- `origin/master` now points at `2ea0e35`
-- Local `master` was intentionally left untouched because the `D:\JCoder` worktree on that branch has unrelated uncommitted changes
-- Related worktrees:
-  - `D:\JCoder` on `master`
-  - `D:\HybridRAG3\_jcoder_worktree` on `safekeep/jcoder-2026-03-13-115114`
-  - `D:\JCoder_bench_snapshot` pinned at `352cc58`
-- Current worktree is clean after the safekeep commit and push.
-- Full regression status at safekeep time:
-  - old safekeep checkpoint: `1136 passed, 2 failed, 2 skipped`
-  - current post-fix regression: `1137 passed, 2 skipped, 1 deselected`
-  - the default regression now deselects `tests/test_hard01_extreme_stress.py::test_prisma_rapid_create_close` via the `slow` marker
-- Push state:
-  - `origin/safekeep/jcoder-2026-03-13-115114` includes the PRISMA timing fix
-  - `origin/master` was fast-forwarded directly from the clean safekeep tip
-
-### PRISMA Timing Follow-Up
-- `core/prisma_tracker.py` now batches hot-path writes instead of committing every row.
-- One-time SQLite schema initialization is serialized per DB path inside the process.
-- `journal_mode=WAL` is now applied during one-time DB initialization rather than on every concurrent connection open.
-- `tests/test_iter07_prisma.py` now flushes through the public API before directly inspecting SQLite timestamps.
-- `tests/test_hard01_extreme_stress.py::test_prisma_rapid_create_close` is now marked `slow` and excluded from default regressions because it is a machine-sensitive elapsed-time reopen loop.
-
-## Known Issues / Remaining 4 Retrieval Failures
-| ID | Question | Expected File | Problem |
-|----|----------|---------------|---------|
-| G028 | What Protocol interfaces are defined? | core/interfaces.py | 54-line file, BM25 loses to longer files |
-| G030 | How does the mock reranker score results? | core/mock_backend.py | Not in sparse top results at all |
-| G034 | What does the doctor command check? | cli/doctor.py | Not in sparse top results at all |
-| G037 | What GPU safety margin is configured? | config/policies.yaml | 31-line file, too short for BM25 |
-
-**Root cause**: Mock mode is sparse-only (FTS5 BM25). Short files with few tokens lose to longer files that happen to contain the same keywords. Real embeddings (dense FAISS) will fix this -- semantic similarity doesn't care about file length.
-
-## What's Next (Priority Order)
-1. **Add git remote** -- no remote configured yet
-2. **GPU bring-up** -- install NVIDIA drivers, run `jcoder measure`, fill in vLLM perf numbers
-3. **Real embeddings** -- switch from mock to vLLM embedding server, re-ingest, expect 4 retrieval failures to flip
-4. **Answer quality tuning** -- AnswerScore is meaningless in mock (dummy answers). Tune with real LLM.
-5. **Reranker** -- cross-encoder rescoring for final precision boost
-6. **tree-sitter expansion** -- add grammars for more languages
-
-## Config
-- `config/default.yaml` -- model endpoints, dimensions, storage paths
-- `config/policies.yaml` -- timeouts, batch sizes, caps, GPU safety margin
-- `config/ports.yaml` -- vLLM server port assignments
-
-## Session 2: Measure Hardening (6108f7c)
-
-### Changes
-- `jcoder measure` now outputs structured JSON at `JCoder_Data/metrics/measurements.json` + pretty terminal table
-- JSON schema: `system` / `endpoints` / `performance` (exact keys locked by tests)
-- Endpoint probing tries `/v1/models` then `/models` fallback (vLLM + OpenAI compatible)
-- `--run-bench` flag: runs perf probes ONLY if all 3 endpoints (llm/embed/rerank) are reachable
-- `--allow-wait` flag: gates the 10-minute drift measurement sleep
-- All failures graceful: no CUDA = system fields empty; no endpoints = nulls; no crash
-
-### Bug Fixes
-- ZeroDivisionError in bench probes: mock HTTP calls return in 0.0s on Windows; fixed via `_safe_elapsed()` (floor 1e-6s) and p95 latency floor of 0.01ms
-- Mock routing order: `/chat/completions` checked before `/models` to prevent substring false matches
-
-### Test Coverage
-- 48/48 tests passing (35 original + 5 new bench tests + 8 schema tests)
-- Tests cover: schema keys/types, graceful degradation (no CUDA, no endpoints), bench with unreachable endpoints, bench with reachable mocked endpoints
-
-### Commits
-```
-6108f7c Measure: optional --run-bench perf probes (graceful + tested)
-88c8932 Measure: robust /v1/models probing + schema tests
-801fe24 Harden measure command: structured JSON output, endpoint probes, graceful degradation
-```
-
+| Area | Entry point |
+|---|---|
+| CLI | `main.py` -> `cli/commands.py` |
+| Provider selection | `core/providers.py`, `agent/config_loader.py` |
+| Model clients | `agent/llm_backend.py` (agent), `core/runtime.py` (RAG) |
+| Agent loop and tools | `agent/core.py`, `agent/tools*.py` |
+| Retrieval | `core/retrieval_engine.py`, `core/federated_search.py`, `core/index_engine.py` |
+| Ingestion | `ingestion/corpus_pipeline.py`, `cli/ingest_cmd.py` |
+| Document libraries | `cli/library_cmd.py`, `ingestion/library.py`, `ingestion/pdf_parser.py`, `ingestion/pdf_text_repair.py`, `ingestion/book_chunker.py`, `core/doc_index.py`, `core/doc_search.py` |
+| Query building and context | `core/query_processing.py`, `core/context_builder.py` |
+| Retrieval measurement | `evaluation/retrieval_metrics.py` |
+| Recency | `core/recency.py`, `core/learning_recency.py` |
+| Self-learning | `core/self_learning_pipeline.py`, `agent/bridge_factory.py` |
+| GUI | `gui/app.py`, launched by `gui_launch.bat` |

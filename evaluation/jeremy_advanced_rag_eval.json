@@ -1,0 +1,61 @@
+[
+  {"id": "jrag_001", "category": "rag_operations", "difficulty": "expert",
+   "question": "How would you troubleshoot a low chunking per second problem on a new homegrown Python build HybridRAG system? Walk through your diagnostic process step by step, include what tools you'd use, what metrics you'd check, and what the most likely bottlenecks are.",
+   "expected_keywords": ["profile", "cProfile", "time", "bottleneck", "I/O", "disk", "memory", "batch", "GIL", "parse", "regex", "throughput", "chunks_per_sec", "monitor"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.3, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.2}},
+
+  {"id": "jrag_002", "category": "rag_design", "difficulty": "expert",
+   "question": "How do you determine the optimum chunk size and overlap for a RAG system? Explain the tradeoffs, what factors influence the decision, how you would measure the impact, and what experiments you would run. Consider: embedding model context window, retrieval precision vs recall, table handling, and domain-specific factors.",
+   "expected_keywords": ["chunk_size", "overlap", "embedding", "context", "window", "precision", "recall", "experiment", "measure", "table", "boundary", "semantic", "tradeoff", "retrieval"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_003", "category": "rag_routing", "difficulty": "expert",
+   "question": "How do you determine the bias on regex vs keyword vs semantic in a router for a BM25 keyword and semantic hybrid RAG system? Explain how you would measure routing accuracy, what a holdout evaluation set looks like, how you detect misrouting, and how you tune the weights between retrieval paths.",
+   "expected_keywords": ["router", "classify", "BM25", "semantic", "vector", "weight", "bias", "holdout", "eval", "misroute", "accuracy", "confusion", "threshold", "fusion"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_004", "category": "hardware_planning", "difficulty": "expert",
+   "question": "How do you determine the size of your LLM and embedding model given a set of hardware resources? Walk through the VRAM calculation for inference and training. Consider: model parameters, quantization levels (fp16, int8, int4), batch size, KV cache, embedding dimensions, and how to decide between running on one GPU vs splitting across two GPUs.",
+   "expected_keywords": ["VRAM", "parameters", "quantization", "fp16", "int4", "batch", "KV_cache", "embedding", "dimension", "GPU", "split", "tensor_parallel", "memory", "overhead"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_005", "category": "rag_design", "difficulty": "expert",
+   "question": "Design a RAG system for a US defense contractor that needs to search 500,000 maintenance documents across 15 military sites. Requirements: must run on-premises (no cloud), must handle CUI/FOUO markings, must support both free-text questions and structured queries (part number lookups, failure counts by site). Hardware budget is two servers with 4x A100 GPUs each. Software must be open-source or have existing DoD approval. Walk through your architecture, technology choices, and why.",
+   "expected_keywords": ["on-prem", "CUI", "classification", "marking", "vector", "BM25", "hybrid", "entity", "structured", "router", "open-source", "GPU", "embedding", "LLM", "FOSS"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_006", "category": "rag_operations", "difficulty": "expert",
+   "question": "How do you optimize for time spent coding metadata extraction vs quality gained in field recognition? You have a RAG pipeline processing a 700GB corpus with 40+ potential metadata fields. Some fields take 2 hours to implement (filename parsing), others take 2 weeks (NER entity extraction). How do you decide which fields to build, in what order, and when to stop? Include how you would measure the ROI of each field.",
+   "expected_keywords": ["ROI", "measure", "retrieval", "accuracy", "A/B", "field", "entity", "parse", "priority", "cost", "time", "quality", "diminishing", "filter", "query"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_007", "category": "compliance", "difficulty": "expert",
+   "question": "What software stacks would you want to stay away from when applying for software approval in a US defense contractor environment and why? Consider: open-source licenses (GPL vs MIT vs Apache), foreign-origin software, cloud dependencies, data sovereignty, ITAR/EAR restrictions, FedRAMP requirements, and DISA STIGs. Give specific examples of problematic and safe choices.",
+   "expected_keywords": ["GPL", "license", "ITAR", "EAR", "FedRAMP", "DISA", "STIG", "open-source", "cloud", "sovereign", "foreign", "China", "Russia", "FOSS", "approval"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.1, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.4}},
+
+  {"id": "jrag_008", "category": "rag_design", "difficulty": "expert",
+   "question": "You are building a RAG system from scratch for a logistics company that tracks 50,000 vehicle parts across 200 warehouses. Their current system is a 15-year-old Oracle database with no full-text search. Users currently write SQL queries manually. Design the complete system: ingestion pipeline, storage architecture, query routing, and user interface. Explain every technology choice and why alternatives were rejected. Budget: $50K hardware, must run on-premises, 3-person dev team, 6-month timeline.",
+   "expected_keywords": ["pipeline", "chunk", "embed", "vector", "SQL", "hybrid", "router", "entity", "Oracle", "migration", "budget", "timeline", "team", "architecture", "store"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_009", "category": "rag_operations", "difficulty": "expert",
+   "question": "When is it worth using the ONNX runtime vs CUDA GPU for chunk batching? You have a 700GB corpus that requires 4 full iteration passes for optimization (initial index, re-embed after dedup, re-embed after enrichment, final production embed). Your hardware is dual RTX 3090 with 24GB VRAM each. Walk through the throughput math, development time cost, dependency risks, and give a clear recommendation with numbers.",
+   "expected_keywords": ["ONNX", "CUDA", "GPU", "throughput", "chunks_per_sec", "VRAM", "batch", "dependency", "torch", "3090", "development", "time", "iteration", "corpus"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}},
+
+  {"id": "jrag_010", "category": "rag_design", "difficulty": "expert",
+   "question": "When is it worth using a chunk metadata field (set at parse/ingest time from document structure) vs a post-chunk regex extraction field (set by scanning chunk text content after chunking)? Explain the pipeline boundary, the cost/benefit of each approach, how it affects query-time filtering, and give 5 examples of fields that belong in each category. Consider a system with CorpusForge-style ingestion feeding a HybridRAG V2-style query engine.",
+   "expected_keywords": ["metadata", "regex", "extract", "parse", "chunk", "pipeline", "filter", "query", "entity", "source", "document", "field", "ingest", "boundary"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.2, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.1, "cites_source": 0.3}}
+]

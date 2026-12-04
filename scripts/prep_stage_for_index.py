@@ -181,7 +181,8 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = _parse_args()
-    cfg = load_config(None)
+    # Sanitizer and chunking settings only: no provider is resolved.
+    cfg = load_config(None, resolve_provider=False)
     s_cfg = SanitizationConfig()
     sanitizer = SanitizationPipeline(s_cfg)
     latest_logs = _latest_sanitize_logs(Path(s_cfg.clean_archive_dir) / "_logs")

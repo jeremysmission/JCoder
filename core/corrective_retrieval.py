@@ -90,41 +90,62 @@ class CorrectiveRetriever:
                               initial_chunks: Optional[List[Dict]] = None
                               ) -> Tuple[List[Dict], Dict]:
         """Try reformulation strategies to improve retrieval."""
-        all_chunks = list(initial_chunks or [])
-        seen_ids = {c.get("id", "") for c in all_chunks}
+        initial = list(initial_chunks or [])
+        seen_ids = {self._chunk_key(c) for c in initial}
+        added: List[Dict] = []
 
         strategies = [
             ("keyword_extract", self._keyword_query),
             ("decompose", self._decompose_query),
         ]
 
+        # The reformulation budget is per query, not per strategy.
+        budget = self.max_reformulations
         for name, reformulate_fn in strategies:
-            if meta["attempts"] > self.max_reformulations + 1:
+            if budget <= 0:
                 break
 
             alt_queries = reformulate_fn(query)
             for alt_q in alt_queries:
+                if budget <= 0:
+                    break
+                budget -= 1
                 meta["attempts"] += 1
                 meta["reformulations"].append(alt_q)
 
                 new_chunks = self.retriever.retrieve(alt_q)
                 for c in new_chunks:
-                    cid = c.get("id", "")
-                    if cid and cid not in seen_ids:
-                        all_chunks.append(c)
+                    cid = self._chunk_key(c)
+                    if cid not in seen_ids:
+                        added.append(c)
                         seen_ids.add(cid)
 
-        if len(all_chunks) > len(initial_chunks or []):
+        # The initial set already scored below threshold (or was empty), so
+        # the corrective results go first: only the head of the list is
+        # re-scored below and fits the generation context.
+        all_chunks = added + initial
+
+        if added:
             meta["strategy"] = "corrective_merged"
         else:
             meta["strategy"] = "corrective_no_improvement"
 
-        # Re-check confidence on merged set
-        if self.reflection and all_chunks:
+        # Re-check confidence on merged set (an unchanged set keeps its score)
+        if self.reflection and added:
             meta["confidence"] = self.reflection.score_relevance(
                 query, all_chunks[:10])
 
         return all_chunks, meta
+
+    @staticmethod
+    def _chunk_key(chunk: Dict) -> str:
+        """Dedup key: the chunk id, or a content hash when it has none."""
+        cid = chunk.get("id", "")
+        if cid:
+            return str(cid)
+        content = str(chunk.get("content", ""))
+        return "sha:" + hashlib.sha256(
+            content.encode("utf-8", "replace")).hexdigest()[:16]
 
     @staticmethod
     def _keyword_query(query: str) -> List[str]:

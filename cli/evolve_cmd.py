@@ -19,9 +19,12 @@ console = Console()
 @click.option("--cands", default=6, type=int, help="Candidates per iteration")
 @click.option("--max-regress", default=5.0, type=float, help="Max regression % before stop")
 @click.option("--out-dir", default="_runs", help="Output directory for run artifacts")
+@click.option("--resume/--no-resume", default=False,
+              help="Start from the best config earlier runs in --out-dir found "
+                   "(recent runs favoured) instead of rediscovering it")
 @click.pass_context
 def evolve_cmd(ctx, benchmark: Optional[str], index_name: str, iters: int,
-               cands: int, max_regress: float, out_dir: str):
+               cands: int, max_regress: float, out_dir: str, resume: bool):
     """
     Run self-improvement loop (safe: config/prompt tuning only).
 
@@ -57,12 +60,15 @@ def evolve_cmd(ctx, benchmark: Optional[str], index_name: str, iters: int,
         max_regression_pct=max_regress,
         mock=mock,
         label="evolver",
+        resume=resume,
     )
 
     console.print()
     console.print("[bold green][OK] Evolver run complete.")
     console.print(f"Run ID:          {summary['run_id']}")
     console.print(f"Iterations:      {summary['iterations_completed']}")
+    if summary.get("resumed_from"):
+        console.print(f"Resumed from:    {summary['resumed_from']}")
     baseline = summary["baseline"]
     best = summary["best"]
     console.print(f"Baseline R/A:    {baseline['retrieval_score_pct']:.1f}% / {baseline['answer_score_pct']:.1f}%")

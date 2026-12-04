@@ -1,0 +1,98 @@
+[
+  {
+    "question_id": "debug_multi_001",
+    "category": "multi_file_debug",
+    "qwen_score": 0.96,
+    "claude_score": 0.9,
+    "winner": "tie",
+    "qwen_time": 9.4,
+    "claude_time": 11.0,
+    "judge_reasoning": "Both identify the same bug with the same fix; A is slightly more detailed but B is equally correct and sufficient.",
+    "assignment": {
+      "A": "qwen",
+      "B": "claude"
+    },
+    "raw_verdict": {
+      "response_a": {
+        "correctness": 10,
+        "completeness": 10,
+        "insight": 8,
+        "code_quality": 10,
+        "practical_utility": 10
+      },
+      "response_b": {
+        "correctness": 10,
+        "completeness": 9,
+        "insight": 7,
+        "code_quality": 10,
+        "practical_utility": 9
+      },
+      "winner": "tie",
+      "reasoning": "Both identify the same bug with the same fix; A is slightly more detailed but B is equally correct and sufficient."
+    }
+  },
+  {
+    "question_id": "debug_multi_002",
+    "category": "multi_file_debug",
+    "qwen_score": 0.82,
+    "claude_score": 0.9,
+    "winner": "claude",
+    "qwen_time": 15.4,
+    "claude_time": 13.0,
+    "judge_reasoning": "Both correctly identify the mutable default argument bug, but B provides the idiomatic None-pattern fix and better explains why different documents still collide due to the repetitive content and overlap interaction.",
+    "assignment": {
+      "A": "qwen",
+      "B": "claude"
+    },
+    "raw_verdict": {
+      "response_a": {
+        "correctness": 9,
+        "completeness": 8,
+        "insight": 7,
+        "code_quality": 8,
+        "practical_utility": 9
+      },
+      "response_b": {
+        "correctness": 9,
+        "completeness": 9,
+        "insight": 9,
+        "code_quality": 9,
+        "practical_utility": 9
+      },
+      "winner": "B",
+      "reasoning": "Both correctly identify the mutable default argument bug, but B provides the idiomatic None-pattern fix and better explains why different documents still collide due to the repetitive content and overlap interaction."
+    }
+  },
+  {
+    "question_id": "debug_multi_003",
+    "category": "multi_file_debug",
+    "qwen_score": 0.88,
+    "claude_score": 0.88,
+    "winner": "tie",
+    "qwen_time": 23.9,
+    "claude_time": 12.2,
+    "judge_reasoning": "Both correctly identify the prefix mismatch and provide the same fix; A is more concise with a nice insight about hash-based fake_embed, B is more thorough with verification steps but slightly verbose.",
+    "assignment": {
+      "A": "claude",
+      "B": "qwen"
+    },
+    "raw_verdict": {
+      "response_a": {
+        "correctness": 9,
+        "completeness": 8,
+        "insight": 9,
+        "code_quality": 9,
+        "practical_utility": 9
+      },
+      "response_b": {
+        "correctness": 9,
+        "completeness": 9,
+        "insight": 8,
+        "code_quality": 9,
+        "practical_utility": 9
+      },
+      "winner": "tie",
+      "reasoning": "Both correctly identify the prefix mismatch and provide the same fix; A is more concise with a nice insight about hash-based fake_embed, B is more thorough with verification steps but slightly verbose."
+    }
+  }
+]

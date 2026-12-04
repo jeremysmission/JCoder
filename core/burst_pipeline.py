@@ -380,10 +380,14 @@ class BurstOrchestrator:
             config=config,
         )
 
+        # Filled in place, so instances provisioned before a failure are
+        # still known here and can be released.
+        instances: List[InstanceSpec] = []
+
         try:
             # Phase 1: Provision instances
             result.status = BurstStatus.PROVISIONING
-            instances = self._provision_instances(config)
+            instances = self._provision_instances(config, into=instances)
             result.instances_used = len(instances)
             result.instance_specs = instances
 
@@ -397,6 +401,7 @@ class BurstOrchestrator:
             result.status = BurstStatus.DEPLOYING
             deployed = self._deploy_all(instances, baseline_config)
             if not deployed:
+                self._teardown_after_failure(config, instances)
                 result.status = BurstStatus.FAILED
                 result.completed_at = time.time()
                 self._ledger.record_burst(result)
@@ -425,19 +430,34 @@ class BurstOrchestrator:
                 self._teardown_all(instances)
 
             result.status = BurstStatus.COMPLETED
+            # The estimate is (completed_at - started_at) * rate, so the end
+            # time has to be set first; it used to be 0 here, which made
+            # the cost hugely negative.
+            result.completed_at = time.time()
             result.total_cost_usd = self._estimate_total_cost(instances, result)
 
         except Exception as exc:
             result.status = BurstStatus.FAILED
             log.warning("Burst failed: %s", exc)
+            result.instances_used = len(instances)
+            result.instance_specs = instances
+            self._teardown_after_failure(config, instances)
 
         result.completed_at = time.time()
         self._ledger.record_burst(result)
         return result
 
-    def _provision_instances(self, config: BurstConfig) -> List[InstanceSpec]:
-        """Provision compute instances."""
-        instances = []
+    def _provision_instances(
+        self,
+        config: BurstConfig,
+        into: Optional[List[InstanceSpec]] = None,
+    ) -> List[InstanceSpec]:
+        """Provision compute instances.
+
+        When ``into`` is given, instances are appended to it as they come
+        up, so the caller still holds them if a later one fails.
+        """
+        instances = into if into is not None else []
         for i in range(config.max_instances):
             spec = InstanceSpec(
                 gpu_type=config.gpu_type,
@@ -508,6 +528,24 @@ class BurstOrchestrator:
         """Tear down all instances."""
         for inst in instances:
             self._provider.teardown(inst)
+
+    def _teardown_after_failure(
+        self,
+        config: BurstConfig,
+        instances: List[InstanceSpec],
+    ) -> None:
+        """Release whatever was provisioned when a burst fails part-way."""
+        if not config.auto_teardown:
+            return
+        for inst in instances:
+            if inst.status == "terminated":
+                continue
+            try:
+                self._provider.teardown(inst)
+            except Exception as exc:
+                log.warning(
+                    "Teardown failed for %s: %s", inst.instance_id, exc,
+                )
 
     def _estimate_total_cost(
         self,

@@ -1,0 +1,41 @@
+{
+  "module": "src/embed/embedder.py",
+  "repo": "CorpusForge_Dev",
+  "reviewed_at": "2026-05-09T23:20:00-06:00",
+  "model": "jcoder-qwen27b",
+  "original_hash": "0AFB96D59BCA0208",
+  "refactored_hash": "D445D28DF829B5E5",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\embed\\embedder.py",
+  "validator_output": {
+    "status": "WARN",
+    "issues": [
+      "WARN: 39/40 commentary lines (98%) unchanged"
+    ]
+  },
+  "test_output": "not_run",
+  "commentary_scores": {
+    "why_accuracy": 5,
+    "algorithm_accuracy": 5,
+    "tradeoff_accuracy": 5,
+    "pipeline_fit": 5,
+    "risk_accuracy": 5,
+    "conciseness": 4
+  },
+  "refactoring_scores": {
+    "overall_grade": "B",
+    "behavioral_preservation": 5,
+    "dead_code_detection": 3,
+    "function_extraction": 4,
+    "error_handling": 5,
+    "performance_awareness": 4,
+    "hallucination_resistance": 5,
+    "commentary_coherence": 2
+  },
+  "critical_failures": [],
+  "open_issues": [
+    "Commentary not updated to reflect retry-loop extraction or env hardening",
+    "Codex noted a type annotation was removed — needs verification"
+  ],
+  "decision": "needs_fix",
+  "reason": "Good refactoring (env hardening, retry extraction, CUDA parsing) but commentary stale. Downgraded from B+ to B."
+}

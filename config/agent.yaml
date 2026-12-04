@@ -1,6 +1,13 @@
+# Agent settings.
+#
+# WHICH MODEL the agent talks to is set in config/providers.yaml (see
+# docs/PROVIDERS.md).  The backend / model / endpoint fields below are the
+# pre-provider settings: they are used only when `legacy` is chosen on
+# purpose (`active: legacy`, `--provider legacy`) or providers.yaml is
+# missing.  They are never a fallback for a server that is not running.
 agent:
   backend: ollama
-  model: "phi4:14b-q4_K_M"
+  model: "jcoder-qwen27b-r2"
   endpoint: "http://localhost:11434/v1"
   max_iterations: 50
   max_tokens_budget: 500000
@@ -8,10 +15,15 @@ agent:
 
   # Ollama defaults (when backend=ollama)
   ollama_endpoint: "http://localhost:11434/v1"
-  ollama_model: "phi4:14b-q4_K_M"
+  ollama_model: "jcoder-qwen27b-r2"
+  # Toggle Qwen thinking mode for JCoder's native Ollama /api/chat backend.
+  # Override per shell with JCODER_OLLAMA_THINK=true or false.
+  ollama_think: false
 
   # API defaults (when backend=openai or anthropic)
   # Keys read from environment: OPENAI_API_KEY, ANTHROPIC_API_KEY
+  # Legacy only, and dated: prefer the `openrouter` / `anthropic` profiles in
+  # providers.yaml, where the model id is set in one place.
   api_model: "anthropic/claude-sonnet-4-20250514"
   api_endpoint: "https://openrouter.ai/api/v1"
 
@@ -19,9 +31,38 @@ agent:
   goals_path: "data/agent_goals.json"
   session_dir: "data/agent_sessions"
 
+  # What the agent's tools may do without asking (agent/tool_policy.py).
+  # A guard rail, not a sandbox: see "Security" in the README.
   safety:
     allowed_dirs: []  # empty = working_dir only
     max_command_timeout_s: 120
+    # allowlist: run_command starts only the developer tools on the allowed
+    #            list unasked (python, pytest, pip, git, node, npm, cargo, ...);
+    #            anything else needs approval.
+    # denylist:  only the destructive-command guard rail applies.
+    command_mode: allowlist
+    # risky:  ask before a command that is not on the allowed list. With no
+    #         terminal to ask on (GUI, autopilot, piped runs) it is refused.
+    # always: ask before every command, file write, commit and test run.
+    # never:  never ask; commands off the list are refused.
+    approval: risky
+    extra_allowed_programs: []   # added to the built-in list, e.g. ["docker"]
+    # allowed_programs: []       # replaces the built-in list when set
+    allow_self_edit: false       # may the agent edit JCoder's own config/ agent/ core/ cli/ gui/
+    allow_secret_files: false    # may the agent read or write .env, *.pem, *.key, ...
+    label_untrusted: true        # mark search, memory and web results as quoted material
+
+  # Skills: folders holding <name>/SKILL.md (instructions the agent loads
+  # when a task matches). Only names and descriptions go into the prompt;
+  # the agent reads a skill with the use_skill tool. See README, "Skills".
+  skills:
+    enabled: true
+    dirs: ["skills"]     # relative to the JCoder folder, or absolute paths
+    use_strata: true     # also use the skills added in the Strata app (read-only)
+    strata_dir: ""       # empty = ~/.strata/data/agent/skills-live, or $STRATA_SKILLS_DIR
+    disabled: []         # skill ids to hide, e.g. ["docx", "xlsx"]
+    max_listed: 60
+    max_body_chars: 24000
 
   # Self-learning pipeline (Sprint 8)
   self_learning:
@@ -29,6 +70,34 @@ agent:
     continual_learner_enabled: true
     regression_margin: 0.05
     confidence_gate: 0.2
+    # Recency bias: the stores that read back what was learned (experience
+    # replay, agent memory, procedural memory, strategy statistics, study
+    # candidates) scale a match by how recent it is, so new findings come
+    # first. A bias, never a filter: old lessons are not dropped and a
+    # clearly better old one still wins.
+    recency_half_life_days: 30   # a lesson's recency weight halves this often; 0 = off
+    recency_strength: 0.3        # share of a score recency may take away (0 = off, 1 = full)
+    recency_floor: 0.25          # lowest recency weight an old or undated lesson gets
+    # Show the agent, before a run, what earlier runs learned about the same
+    # task (matching experiences, earlier attempts, and for study/autopilot
+    # what is new since the last cycle). Off by default: it adds text to
+    # the prompt of every run. See it without enabling: jcoder agent whats-new
+    learned_context: false
+    # Playbook (core/playbook.py, docs/SELF_LEARNING.md): after each task one
+    # model call writes up to three short lessons, each linked to the run it
+    # came from. A lesson starts on probation and reaches the prompt only
+    # after the gate (jcoder agent playbook gate, or the end of autopilot)
+    # shows it breaks none of the self-checking coding tasks, or after you
+    # promote it. See them: jcoder agent playbook list
+    playbook_enabled: true
+    playbook_in_prompt: true             # active lessons go in front of the agent
+    playbook_distill: true               # one model call after each task
+    playbook_max_active_per_scope: 40    # per project, per language, global
+    playbook_gate_after_autopilot: true  # check new lessons when self-study ends
+    playbook_gate_limit: 5               # at most this many per autopilot run
+    # The active learner used to re-ask every finished task seven times to
+    # measure the model's uncertainty. Off: it scores from the run's outcome.
+    active_learner_model_calls: false
 
   # Reasoning modules (Sprint 9)
   reasoning:
@@ -43,6 +112,7 @@ agent:
     smart_orchestrator_enabled: true
     corrective_confidence_threshold: 0.5
     knowledge_graph_enabled: true
+    feedback_router_enabled: true
 
   # Open knowledge fallback (R13) -- answer from LLM knowledge when no indexed sources match
   retrieval:
@@ -63,7 +133,7 @@ agent:
   # Distillation: send weak eval topics to strong model for expert explanations
   distillation:
     enabled: true
-    model: "phi4:14b-q4_K_M"
+    model: "jcoder-qwen27b-r2"
     top: 20
     budget_usd: 2.0
     resume: true

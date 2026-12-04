@@ -4,89 +4,127 @@
 
 | Metric | Value |
 |--------|-------|
-| Total questions | 200 |
-| Passed | 195 |
-| Pass rate | 97.5% |
-| Avg score | 0.8684 |
+| Total questions | 60 |
+| Passed | 54 |
+| Pass rate | 90.0% |
+| Avg score | 0.8458 |
 | Min score | 0.0000 |
 | Max score | 1.0000 |
-| Avg latency | 38.713s |
-| Avg tokens | 400 |
+| Avg latency | 50.840s |
+| Avg tokens | 1629 |
 
 ## Per Category
 
 | Category | Count | Avg Score | Pass Rate |
 |----------|-------|-----------|-----------|
-| algorithms | 30 | 0.8875 | 96.7% |
-| debugging | 30 | 0.8421 | 93.3% |
-| go | 7 | 0.9143 | 100.0% |
-| javascript | 40 | 0.9064 | 97.5% |
-| python | 15 | 0.9383 | 100.0% |
-| rust | 7 | 0.8250 | 100.0% |
-| security | 30 | 0.8908 | 100.0% |
-| shell | 6 | 0.7375 | 83.3% |
-| systems | 35 | 0.8039 | 100.0% |
+| agentic_coding | 2 | 0.8834 | 100.0% |
+| ai_frontier | 4 | 0.8165 | 100.0% |
+| ai_ml_knowledge | 2 | 1.0000 | 100.0% |
+| architecture | 1 | 1.0000 | 100.0% |
+| data_transform | 1 | 1.0000 | 100.0% |
+| debugging | 1 | 1.0000 | 100.0% |
+| python_advanced | 7 | 0.9565 | 100.0% |
+| python_async | 4 | 0.9906 | 100.0% |
+| python_data | 4 | 0.8187 | 75.0% |
+| python_testing | 5 | 0.7717 | 80.0% |
+| python_torch | 3 | 0.9262 | 100.0% |
+| rag_architecture | 4 | 0.7958 | 75.0% |
+| rag_chunking | 2 | 0.9000 | 100.0% |
+| rag_embedding | 1 | 0.9571 | 100.0% |
+| rag_evaluation | 1 | 0.8958 | 100.0% |
+| rag_ingestion | 7 | 0.8702 | 100.0% |
+| rag_retrieval | 4 | 0.8143 | 75.0% |
+| rl_training | 6 | 0.6600 | 83.3% |
+| tooling | 1 | 0.0000 | 0.0% |
 
 ## Worst 5 Questions
 
-- **dbg_171**: 0.0000
-- **js_071**: 0.1000
-- **alg_150**: 0.1000
-- **dbg_158**: 0.3750
-- **multi_197**: 0.4000
+- **codex_neutral_hard_009**: 0.0000
+- **py_test_008**: 0.0000
+- **rl_012**: 0.0000
+- **rag_arch_014**: 0.3500
+- **py_data_004**: 0.4250
 
 ## Failed Question Details
 
-### dbg_171 (score: 0.0000)
+### codex_neutral_hard_009 (score: 0.0000)
 
-**Question:** How do I use cProfile to find performance bottlenecks in a Python script and interpret the output?
+**Question:** Return a single Python code block defining parse_json_objects(text). It must scan arbitrary text and return every valid top-level JSON object it can decode, including objects inside markdown fences. Ignore malformed JSON and arrays.
 
 **Subscores:** {'has_code': 0.0, 'has_correct_api': 0.0, 'has_imports': 0.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.0}
 
 **Answer preview:** [ERROR: timed out]
 
-### js_071 (score: 0.1000)
+### py_test_008 (score: 0.0000)
 
-**Question:** How do I use TypeScript mapped types to create a readonly version of an interface where all methods return Promises?
+**Question:** Implement an eval harness test suite that runs a golden question set through the RAG pipeline and asserts minimum quality thresholds. Write tests that: (1) assert faithfulness >= 0.8, (2) assert context precision >= 0.7, (3) assert no regressions vs. saved baseline (read from a JSON file), (4) generate a detailed failure report for any assertions that fail, (5) save current results as the new baseline if all pass. Use pytest fixtures for pipeline setup and result collection.
 
-**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.0, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.1}
-
-**Answer preview:** [ERROR: timed out]
-
-### alg_150 (score: 0.1000)
-
-**Question:** What is amortized analysis? Explain it using the example of dynamic array resizing and its amortized O(1) append.
-
-**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.0, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.1}
+**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.0, 'has_imports': 0.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.0}
 
 **Answer preview:** [ERROR: timed out]
 
-### dbg_158 (score: 0.3750)
+### rl_012 (score: 0.0000)
 
-**Question:** What does this error mean and how do I fix it?
+**Question:** Implement knowledge distillation from a teacher model (GPT-4o via API) to a student model (local Qwen-2.5-7B with LoRA). Write a pipeline that: sends coding questions to the teacher API, collects high-quality responses, filters by test-case validation, formats as instruction-response JSONL, and kicks off SFT training on the student. Include rate limiting for the API calls.
 
-ImportError: No module named 'my_package'
+**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.0, 'has_imports': 0.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.0}
 
-But the file exists in my project directory.
+**Answer preview:** [ERROR: timed out]
 
-**Subscores:** {'has_code': 1.0, 'has_correct_api': 0.25, 'has_imports': 0.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.375}
+### rag_arch_014 (score: 0.3500)
 
-**Answer preview:** The error `ImportError: No module named 'my_package'` indicates that Python cannot find the module named 'my_package' in your project directory. This could be due to several reasons:
+**Question:** Implement a versioned RAG pipeline that supports A/B testing different configurations. Create a PipelineVersion class that captures: embedding model, chunk size, retrieval method, reranker settings, and LLM model. Implement a router that sends a configurable percentage of queries to each version, tracks per-version metrics, and supports promoting a version to 100% traffic. Use thread-safe counters.
 
-1. The module is not installed in your Python environment.
-2. The module is not installed in the site-packages direc...
+**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.5, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 1.0, 'weighted_total': 0.35}
 
-### multi_197 (score: 0.4000)
+**Answer preview:** import threading
+import uuid
+import time
+import random
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple, Any
+from collections import defaultdict
+from enum import Enum
 
-**Question:** Explain bash parameter expansion including default values, substring extraction, pattern replacement, and variable indirection.
+class RetrievalMethod(Enum):
+    DENSE = "dense"
+    SPARSE = "sparse"
+    HYBRID = "hybrid"
+...
 
-**Subscores:** {'has_code': 1.0, 'has_correct_api': 0.0, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 0.0, 'weighted_total': 0.4}
+### py_data_004 (score: 0.4250)
 
-**Answer preview:** Bash parameter expansion is a powerful feature that allows you to manipulate strings and variables in various ways. Here are some common uses:
+**Question:** Implement a numpy float16 vector storage system. Write functions to: (1) save a batch of 768-dim embeddings to a .npy file in float16, (2) load them as memory-mapped arrays, (3) append new embeddings to an existing file (by loading, concatenating, and re-saving), (4) compute batch cosine similarity between a query vector and all stored vectors efficiently using numpy broadcasting. Handle endianness and dtype validation.
 
-1. **Default Values**: You can provide a default value for a variable if it is unset or null.
+**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.75, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 1.0, 'weighted_total': 0.425}
 
-```bash
-name=${name:-"Default Name"}
-echo $name  # Outputs "D...
+**Answer preview:** import numpy as np
+from pathlib import Path
+from typing import Union
+
+def save_embeddings(path: Union[str, Path], embeddings: np.ndarray) -> None:
+    """Save a batch of 768-dim embeddings to a .npy file in float16."""
+    path = Path(path)
+    if not path.suffix == ".npy":
+        raise ValueError(...
+
+### rag_ret_025 (score: 0.4250)
+
+**Question:** Implement a retrieval pipeline with automatic fallback: try LanceDB hybrid search first, if results are poor (top score < 0.4), fall back to pure BM25 with expanded query terms, if still poor, fall back to SQLite FTS5 search across structured tables. Log each fallback step with structlog. Return results with provenance metadata showing which retrieval method produced each result.
+
+**Subscores:** {'has_code': 0.0, 'has_correct_api': 0.75, 'has_imports': 1.0, 'is_runnable': 0.0, 'cites_source': 1.0, 'weighted_total': 0.425}
+
+**Answer preview:** import logging
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+import lancedb
+import structlog
+
+# Configure structlog once
+structlog.configure(
+    wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+    context_class=dict,
+...
 

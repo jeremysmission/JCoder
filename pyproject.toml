@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+# 70.0 is the first setuptools without the package_index command-injection
+# flaw (CVE-2024-6345).
+requires = ["setuptools>=70.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -34,22 +36,49 @@ tree-sitter = [
     "tree-sitter-kotlin>=0.23.0",
 ]
 ingest = [
+    # .zst dumps: the standard library reads them on Python 3.14+
+    # (compression.zstd); pyzstd is the same API for older interpreters.
     "pyzstd>=0.16.0",
     "py7zr>=0.22.0",
     "langdetect>=1.0.9",
+    # Legacy binary Office files (ingestion/office_xls_parser.py,
+    # office_ppt_parser.py).  xlrd 2.x reads .xls only, which is the use here.
+    "olefile>=0.46",
+    "xlrd>=2.0.1",
+    # Document libraries (ingestion/pdf_parser.py, office_modern_parser.py).
+    "pymupdf>=1.24.0",
+    "python-docx>=1.1.0",
+    "python-pptx>=0.6.23",
 ]
 dev = [
     "pytest>=7.4.0",
     "pytest-timeout>=2.2.0",
 ]
-all = ["jcoder[gpu,tree-sitter,ingest,dev]"]
+# In-process embedding and reranking (core/embedding_engine.py, core/fusion.py).
+# Not needed when an embedding server is used (JCODER_EMBED_DEVICE=http).
+embed = [
+    "torch>=2.2.0",
+    "sentence-transformers>=3.0.0",
+    # NVIDIA's own NVML binding; it provides `import pynvml` and is the
+    # distribution PyTorch names when that import fails.  Do not also
+    # install the separate "pynvml" distribution.
+    "nvidia-ml-py>=12.0",
+    "flashrank>=0.2.9",
+]
+# Dataset download scripts under scripts/.
+datasets = ["datasets>=2.19.0"]
+# faiss-cpu, not faiss-gpu: the GPU build has no Windows wheels, so `all`
+# could not be installed on Windows.  Use the `gpu` extra on Linux instead.
+all = ["jcoder[cpu,tree-sitter,ingest,dev]"]
 
 [project.scripts]
 jcoder = "cli.commands:cli"
 jcoder-gui = "gui.app:main"
 
 [tool.setuptools.packages.find]
-include = ["jcoder*", "agent*", "cli*", "core*", "ingestion*", "evaluation*", "scripts*", "gui*"]
+# research* is imported by cli/harvest_cmd.py; without it the installed
+# `jcoder` command failed at import.
+include = ["jcoder*", "agent*", "cli*", "core*", "ingestion*", "evaluation*", "scripts*", "gui*", "research*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

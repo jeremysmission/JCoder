@@ -105,6 +105,16 @@ def fetch_direct_page(url: str, dest: Path) -> bool:
     return False
 
 
+def safe_timestamp(value) -> str:
+    """ASCII digits of a CDX timestamp (yyyymmddhhmmss); "" when there are none.
+
+    The timestamp comes from a remote JSON response and is used in a file
+    name: anything but digits (path separators, "..", drive letters) is
+    dropped.
+    """
+    return "".join(ch for ch in str(value) if ch in "0123456789")[:14]
+
+
 def scrape_wayback_targets(out: Path, weeks: int = 3):
     """Scrape all Wayback targets."""
     total = 0
@@ -121,8 +131,12 @@ def scrape_wayback_targets(out: Path, weeks: int = 3):
         for i, r in enumerate(results):
             safe_url = r["url"].split("/")[-1][:60] or f"page_{i}"
             safe_name = "".join(c if c.isalnum() or c in "-_." else "_" for c in safe_url)
-            dest = target_dir / f"{r['timestamp']}_{safe_name}.html"
-            if fetch_wayback_page(r["timestamp"], r["url"], dest):
+            timestamp = safe_timestamp(r["timestamp"])
+            if not timestamp:
+                print(f"    [SKIP] {r['url']}: CDX row without a numeric timestamp")
+                continue
+            dest = target_dir / f"{timestamp}_{safe_name}.html"
+            if fetch_wayback_page(timestamp, r["url"], dest):
                 total += 1
                 print(f"    [OK] {dest.name}")
             time.sleep(1.0)  # Be polite to Archive.org

@@ -1,13 +1,20 @@
-"""
+r"""
 Learning Measurement Test
 --------------------------
 Measures JCoder's ability to learn by comparing answers before and after
 knowledge ingestion. Runs the same questions with and without a specific
 FTS5 index, then scores the delta.
 
-Usage:
-    cd D:\JCoder
-    python tools/learning_test.py [--model phi4-mini] [--topic self_learning]
+Usage (from the repo root):
+    python tools/learning_test.py [--topic self_learning]
+    python tools/learning_test.py --provider strata
+    python tools/learning_test.py --backend ollama --model phi4-mini
+
+The model server is the active one (config/providers.yaml, JCODER_PROVIDER,
+attach state); detached or nothing running: the reason is printed, exit 2.
+Ollama is used only when named: --backend ollama (native Ollama API at
+--endpoint, default http://localhost:11434, with phi4-mini), --provider
+ollama, or provider "legacy".
 """
 
 import io
@@ -199,16 +206,36 @@ def _build_prompt(question: str, context: str) -> str:
     )
 
 
-def ask_llm(question: str, context: str, model: str = "phi4-mini",
-            endpoint: str = "http://localhost:11434/api/generate",
-            backend: str = "ollama") -> str:
+# Native Ollama path: --backend ollama, provider "legacy", or no chat target.
+LEGACY_MODEL = "phi4-mini"
+LEGACY_ENDPOINT = "http://localhost:11434"
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = the arguments of
+# ask_llm decide (native Ollama API by default).
+_CHAT = None
+
+
+def ask_llm(question: str, context: str, model: str = LEGACY_MODEL,
+            endpoint: str = LEGACY_ENDPOINT + "/api/generate",
+            backend: str = "ollama", chat=None) -> str:
     """Ask the LLM a question with optional context.
 
     backend: "ollama" (local), "anthropic" (direct API), or "openai" (OpenAI-compat).
+    With backend "ollama" and a chat target (``chat``, default: the one
+    main() chose) the target decides: its provider backend, or the native
+    Ollama API at its endpoint.
     """
     import httpx
 
     prompt = _build_prompt(question, context)
+    chat = chat if chat is not None else _CHAT
+    if backend == "ollama" and chat is not None:
+        if not chat.native:
+            # 512 tokens is the native budget; a model that reasons first
+            # would spend it before answering.
+            return chat.complete(prompt, temperature=0.1, max_tokens=4096)
+        model = chat.model
+        endpoint = chat.endpoint + "/api/generate"
 
     if backend == "anthropic":
         api_key = os.environ.get("ANTHROPIC_API_KEY", "")
@@ -289,7 +316,7 @@ def run_test(
     topic: str,
     condition: str,
     index_names: List[str],
-    model: str = "phi4-mini",
+    model: str = LEGACY_MODEL,
     backend: str = "ollama",
 ) -> TestReport:
     """Run all questions for a topic under a given condition."""
@@ -405,22 +432,45 @@ def print_comparison(baseline: TestReport, learned: TestReport):
 # CLI
 # ---------------------------------------------------------------------------
 
-def main():
+def main(argv=None):
+    global _CHAT
     import argparse
+    root = Path(__file__).resolve().parent.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from scripts.provider_cli import add_provider_arguments, resolve_chat_target
+
     parser = argparse.ArgumentParser(description="Measure JCoder's learning ability")
     parser.add_argument("--topic", default="self_learning",
                         choices=list(TEST_SETS.keys()))
-    parser.add_argument("--model", default="phi4-mini")
-    parser.add_argument("--backend", default="ollama",
-                        choices=["ollama", "anthropic", "openai"],
-                        help="LLM backend: ollama (local), anthropic (direct), openai (compat)")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT)
+    parser.add_argument("--backend", default="provider",
+                        choices=["provider", "ollama", "anthropic", "openai"],
+                        help="provider (default): the active provider or --provider; "
+                             "ollama: native Ollama API at --endpoint; "
+                             "anthropic / openai: those APIs directly")
     parser.add_argument("--baseline-only", action="store_true",
                         help="Run only the baseline (no knowledge)")
     parser.add_argument("--learned-only", action="store_true",
                         help="Run only the learned condition")
     parser.add_argument("--output", default="",
                         help="Save results JSON to this path")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.backend in ("provider", "ollama"):
+        endpoint = args.endpoint
+        if args.backend == "ollama" and not endpoint and not args.provider:
+            endpoint = LEGACY_ENDPOINT  # the old behaviour, asked for by name
+        # Resolved here, never at import: this probes local ports.
+        _CHAT = resolve_chat_target(
+            legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+            provider=args.provider, model=args.model, endpoint=endpoint,
+            api_key_env=args.api_key_env, timeout_s=180,
+        )
+        args.model = _CHAT.model
+        args.backend = "ollama"  # ask_llm's default branch; _CHAT decides the rest
+    else:
+        args.model = args.model or LEGACY_MODEL
 
     test_set = TEST_SETS[args.topic]
     target_index = test_set["index"]

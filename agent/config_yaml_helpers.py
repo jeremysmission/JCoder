@@ -48,26 +48,51 @@ def _find_config_dir(config_dir: Optional[str] = None) -> Path:
     return Path(__file__).resolve().parent.parent / "config"
 
 
+def default_api_key_env(backend: str, endpoint: str) -> str:
+    """Environment variable that normally holds the key for this endpoint.
+
+    Local servers need none.  This is derived from the endpoint actually in
+    use, so overriding ``--endpoint`` on the command line cannot leave the
+    key lookup pointing at a different service's variable.
+    """
+    from core.http_factory import is_loopback_url
+
+    low = (endpoint or "").lower()
+    if backend == "anthropic":
+        return "" if low and is_loopback_url(low) else "ANTHROPIC_API_KEY"
+    if backend == "ollama" or (low and is_loopback_url(low)):
+        return ""
+    if "openrouter" in low:
+        return "OPENROUTER_API_KEY"
+    return "OPENAI_API_KEY"
+
+
 def _resolve_backend_defaults(agent_raw: dict) -> tuple:
     """Resolve model/endpoint/api_key_env from backend type and YAML fields.
 
     Returns (backend, model, endpoint, api_key_env).
+
+    No model name is hardcoded for local servers any more: when the YAML
+    names none the model is ``auto`` and the backend asks the server what it
+    is serving, so swapping the model needs no code or config change.
     """
+    from agent.llm_backend import AUTO_MODEL, DEFAULT_ANTHROPIC_MODEL
+
     backend = agent_raw.get("backend", "openai")
     model = agent_raw.get("model", "")
     endpoint = agent_raw.get("endpoint", "")
 
     # Auto-fill from backend-specific defaults when not explicitly set
     if backend == "ollama" or (backend == "openai" and not endpoint and not model):
-        model = model or agent_raw.get("ollama_model", "phi4:14b-q4_K_M")
+        model = model or agent_raw.get("ollama_model", AUTO_MODEL)
         endpoint = endpoint or agent_raw.get("ollama_endpoint", "http://localhost:11434/v1")
         api_key_env = ""
     elif backend == "anthropic":
-        model = model or agent_raw.get("api_model", "claude-sonnet-4-20250514")
-        endpoint = ""  # Anthropic backend uses hardcoded URL
-        api_key_env = "ANTHROPIC_API_KEY"
+        model = model or agent_raw.get("api_model", DEFAULT_ANTHROPIC_MODEL)
+        # Empty means the public API; a compatible server may be named.
+        api_key_env = default_api_key_env(backend, endpoint)
     else:
-        # openai with explicit endpoint (OpenRouter, Azure, vLLM)
+        # openai with explicit endpoint (OpenRouter, Azure, vLLM, Strata)
         model = model or agent_raw.get("api_model", "")
         endpoint = endpoint or agent_raw.get("api_endpoint", "")
         api_key_env = "OPENROUTER_API_KEY" if "openrouter" in endpoint.lower() else "OPENAI_API_KEY"

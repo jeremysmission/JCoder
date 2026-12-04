@@ -1,0 +1,82 @@
+{
+  "stamp": "20260510_192440",
+  "model": "jcoder-qwen27b-r2",
+  "think": false,
+  "num_ctx": 32768,
+  "num_predict": 4096,
+  "targets": 6,
+  "results": [
+    {
+      "file": "HybridRAG_V2_Dev3/src\\query\\aggregation_executor.py",
+      "context_mode": "segmented",
+      "comments_count": 0,
+      "first_elapsed_s": 136.104,
+      "first_prompt_tokens": 12808,
+      "first_eval_tokens": 3335,
+      "first_commentary_update": true,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "HybridRAG_V2_Dev3/src\\query\\po_aggregation_executor.py",
+      "context_mode": "full",
+      "comments_count": 0,
+      "first_elapsed_s": 163.048,
+      "first_prompt_tokens": 15447,
+      "first_eval_tokens": 4096,
+      "first_commentary_update": false,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "HybridRAG_V2_Dev3/src\\query\\vector_retriever.py",
+      "context_mode": "full",
+      "comments_count": 137,
+      "first_elapsed_s": 139.634,
+      "first_prompt_tokens": 13987,
+      "first_eval_tokens": 3485,
+      "first_commentary_update": true,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "CorpusForge_Dev/src\\pipeline.py",
+      "context_mode": "full",
+      "comments_count": 0,
+      "first_elapsed_s": 69.137,
+      "first_prompt_tokens": 11922,
+      "first_eval_tokens": 1563,
+      "first_commentary_update": false,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "CorpusForge_Dev/src\\gui\\launch_gui.py",
+      "context_mode": "full",
+      "comments_count": 46,
+      "first_elapsed_s": 77.287,
+      "first_prompt_tokens": 10847,
+      "first_eval_tokens": 1838,
+      "first_commentary_update": true,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "CorpusForge_Dev/src\\download\\syncer.py",
+      "context_mode": "full",
+      "comments_count": 64,
+      "first_elapsed_s": 149.184,
+      "first_prompt_tokens": 8400,
+      "first_eval_tokens": 4096,
+      "first_commentary_update": false,
+      "followup_ran": true,
+      "followup_commentary_update": true,
+      "contains_think_tag": false
+    }
+  ]
+}

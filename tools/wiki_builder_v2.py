@@ -1,4 +1,4 @@
-"""
+r"""
 Wikipedia-Style Knowledge Base Builder (v2)
 ---------------------------------------------
 Turns a folder of files into a browsable Wikipedia-style knowledge base.
@@ -8,7 +8,7 @@ self-contained HTML wiki that anyone can navigate.
 Usage:
     python tools/wiki_builder_v2.py D:/Docs
     python tools/wiki_builder_v2.py "\\server\share" --output wiki.html
-    python tools/wiki_builder_v2.py D:/Docs --llm  (uses Ollama for summaries)
+    python tools/wiki_builder_v2.py D:/Docs --llm  (summaries from the active model server)
 """
 
 import io
@@ -26,17 +26,23 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace"
-    )
+    # reconfigure() keeps the existing stream object; a second TextIOWrapper
+    # around sys.stdout.buffer closes that buffer when either wrapper is
+    # garbage-collected (two tools imported into one process lost stdout).
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 # Import central extension registry from core
 try:
     from ingestion.chunker import LANGUAGE_MAP
     _HAS_LANGUAGE_MAP = True
-except ImportError:
+except ImportError as _exc:
     _HAS_LANGUAGE_MAP = False
     LANGUAGE_MAP = {}
+    print(f"[WARN] ingestion.chunker not importable ({_exc}); "
+          f"source-code files will be listed without content", file=sys.stderr)
 
 # Text extensions: base set + all code extensions from LANGUAGE_MAP
 _BASE_TEXT_EXTENSIONS = {
@@ -176,8 +182,19 @@ def _extract_keywords(content, top_n=10):
     return [w for w, _ in ranked[:top_n]]
 
 
-def _llm_summary(content, filename, model="phi4-mini"):
+# --llm summaries: the active provider (scripts/provider_cli.py) unless
+# --provider / --model / --endpoint choose another.  These are the native
+# Ollama values, used with --endpoint and with provider "legacy".
+LEGACY_MODEL = "phi4-mini"
+LEGACY_ENDPOINT = "http://localhost:11434"
+
+# scripts.provider_cli.ChatTarget chosen by main(); None = native Ollama API.
+_CHAT = None
+
+
+def _llm_summary(content, filename, model="", chat=None):
     """Generate a wiki-style summary using a local LLM."""
+    chat = chat if chat is not None else _CHAT
     try:
         import httpx
     except ImportError:
@@ -191,15 +208,20 @@ def _llm_summary(content, filename, model="phi4-mini"):
     )
 
     try:
+        if chat is not None and not chat.native:
+            # 150 tokens is the native budget; a model that reasons first
+            # would spend it before answering.
+            return chat.complete(prompt, temperature=0.1, max_tokens=2048).strip() or None
         resp = httpx.post(
-            "http://localhost:11434/api/generate",
+            (chat.endpoint if chat is not None else LEGACY_ENDPOINT) + "/api/generate",
             json={
-                "model": model,
+                "model": model or (chat.model if chat is not None else LEGACY_MODEL),
                 "prompt": prompt,
                 "stream": False,
                 "options": {"temperature": 0.1, "num_predict": 150},
             },
             timeout=60.0,
+            headers=chat.headers() if chat is not None else None,
         )
         return resp.json().get("response", "").strip()
     except Exception:
@@ -210,7 +232,7 @@ def _llm_summary(content, filename, model="phi4-mini"):
 # Crawl
 # ---------------------------------------------------------------------------
 
-def crawl(root_dir, use_llm=False, llm_model="phi4-mini"):
+def crawl(root_dir, use_llm=False, llm_model=""):
     root = Path(root_dir).resolve()
     entries = []
 
@@ -235,7 +257,10 @@ def crawl(root_dir, use_llm=False, llm_model="phi4-mini"):
                 size = stat.st_size
                 mtime = stat.st_mtime
                 mdate = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
-            except OSError:
+            except OSError as exc:
+                print(f"[WARN] skipped {fp}: cannot stat ({exc})"
+                      .encode("ascii", "replace").decode("ascii"),
+                      file=sys.stderr)
                 continue
 
             rel = fp.relative_to(root)
@@ -258,7 +283,10 @@ def crawl(root_dir, use_llm=False, llm_model="phi4-mini"):
                     else:
                         summary = _extract_summary(content)
                     keywords = _extract_keywords(content)
-                except Exception:
+                except Exception as exc:
+                    print(f"[WARN] content of {fp} not included: cannot read "
+                          f"({exc})".encode("ascii", "replace").decode("ascii"),
+                          file=sys.stderr)
                     content = ""
                     summary = "(could not read)"
             elif not is_text:
@@ -775,7 +803,8 @@ showMain();
 </html>"""
 
 
-def main():
+def main(argv=None):
+    global _CHAT
     import argparse
     parser = argparse.ArgumentParser(
         description="Build a Wikipedia-style knowledge base from a folder"
@@ -784,10 +813,13 @@ def main():
     parser.add_argument("--output", default="",
                         help="Output HTML path (default: <source>/wiki.html)")
     parser.add_argument("--llm", action="store_true",
-                        help="Use Ollama LLM for better summaries (slower)")
-    parser.add_argument("--model", default="phi4-mini",
-                        help="Ollama model for summaries (default: phi4-mini)")
-    args = parser.parse_args()
+                        help="Use the model server for better summaries (slower)")
+    root = Path(__file__).resolve().parent.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from scripts.provider_cli import add_provider_arguments, resolve_chat_target
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT)
+    args = parser.parse_args(argv)
 
     source = Path(args.source_dir).resolve()
     if not source.is_dir():
@@ -796,8 +828,17 @@ def main():
 
     output = Path(args.output) if args.output else source / "wiki.html"
 
+    if args.llm:
+        # Resolved here, never at import, and only when summaries are asked
+        # for: this probes local ports.
+        _CHAT = resolve_chat_target(
+            legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+            provider=args.provider, model=args.model, endpoint=args.endpoint,
+            api_key_env=args.api_key_env, timeout_s=60,
+        )
+
     print(f"[OK] Crawling: {source}")
-    entries = crawl(str(source), use_llm=args.llm, llm_model=args.model)
+    entries = crawl(str(source), use_llm=args.llm, llm_model="")
     print(f"[OK] Found {len(entries)} files")
 
     print("[OK] Building articles...")

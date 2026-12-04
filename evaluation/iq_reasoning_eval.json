@@ -1,0 +1,101 @@
+[
+  {"id": "iq_verbal_001", "category": "verbal_analogy", "difficulty": "easy",
+   "question": "Complete the analogy: Doctor is to Patient as Teacher is to ___",
+   "expected_keywords": ["student", "pupil"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_002", "category": "verbal_analogy", "difficulty": "medium",
+   "question": "Complete the analogy: Hammer is to Nail as Screwdriver is to ___",
+   "expected_keywords": ["screw"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_003", "category": "verbal_analogy", "difficulty": "medium",
+   "question": "Complete the analogy: Eye is to See as Ear is to ___",
+   "expected_keywords": ["hear"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_004", "category": "verbal_analogy", "difficulty": "hard",
+   "question": "Complete the analogy: Platoon is to Soldiers as Constellation is to ___",
+   "expected_keywords": ["stars"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_005", "category": "verbal_analogy", "difficulty": "hard",
+   "question": "Complete the analogy: Archipelago is to Islands as Mountain Range is to ___",
+   "expected_keywords": ["peaks", "mountains", "summits"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_006", "category": "verbal_analogy", "difficulty": "expert",
+   "question": "Complete the analogy: Palimpsest is to Manuscript as Pentimento is to ___",
+   "expected_keywords": ["painting", "canvas", "artwork"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_verbal_007", "category": "verbal_analogy", "difficulty": "expert",
+   "question": "Complete the analogy: Apocryphal is to Authenticity as Specious is to ___",
+   "expected_keywords": ["validity", "genuineness", "soundness", "truth"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_001", "category": "word_problem", "difficulty": "easy",
+   "question": "If 5 machines make 5 widgets in 5 minutes, how many minutes would it take 100 machines to make 100 widgets? Just give the number.",
+   "expected_keywords": ["5"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_002", "category": "word_problem", "difficulty": "medium",
+   "question": "A bat and a ball cost $1.10 together. The bat costs $1.00 more than the ball. How much does the ball cost? Just give the amount.",
+   "expected_keywords": ["0.05", "5 cents", "five cents", "$0.05"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_003", "category": "word_problem", "difficulty": "medium",
+   "question": "In a lake, there is a patch of lily pads. Every day, the patch doubles in size. If it takes 48 days for the patch to cover the entire lake, how many days would it take to cover half the lake? Just give the number.",
+   "expected_keywords": ["47"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_004", "category": "word_problem", "difficulty": "hard",
+   "question": "Three people check into a hotel room that costs $30. They each pay $10. The manager realizes the room only costs $25 and gives $5 to the bellboy to return. The bellboy keeps $2 and gives $1 back to each person. So each person paid $9 (total $27), the bellboy has $2. That's $29. Where is the missing dollar? Explain the error.",
+   "expected_keywords": ["no missing", "misdirection", "wrong", "add", "subtract", "fallacy", "error"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_005", "category": "word_problem", "difficulty": "hard",
+   "question": "You have two ropes. Each takes exactly 60 minutes to burn from one end to the other, but they burn at non-uniform rates. How do you measure exactly 45 minutes using only these two ropes and matches? Explain your method.",
+   "expected_keywords": ["both ends", "light", "30 minutes", "remaining", "simultaneously"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_word_006", "category": "word_problem", "difficulty": "expert",
+   "question": "You are in a room with two doors. One leads to freedom, the other to death. Two guards stand in front of the doors. One always tells the truth, one always lies, but you don't know which is which. You can ask one guard one question. What do you ask to find the door to freedom?",
+   "expected_keywords": ["other guard", "would say", "point", "opposite"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_001", "category": "spatial_reasoning", "difficulty": "easy",
+   "question": "If you fold a square piece of paper in half diagonally, what shape do you get? Just name the shape.",
+   "expected_keywords": ["triangle"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_002", "category": "spatial_reasoning", "difficulty": "medium",
+   "question": "A cube has 6 faces, 8 vertices, and how many edges? Just give the number.",
+   "expected_keywords": ["12"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_003", "category": "spatial_reasoning", "difficulty": "medium",
+   "question": "You are facing North. You turn 90 degrees clockwise, then 180 degrees counterclockwise, then 45 degrees clockwise. What direction are you now facing? Just name the direction.",
+   "expected_keywords": ["northwest", "north-west", "north west", "NW"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_004", "category": "spatial_reasoning", "difficulty": "hard",
+   "question": "You have a 3x3x3 Rubik's cube made of 27 small cubes. If you paint the outside entirely red, how many small cubes have exactly one face painted red? Just give the number.",
+   "expected_keywords": ["6"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_005", "category": "spatial_reasoning", "difficulty": "hard",
+   "question": "If you cut a Mobius strip down the middle lengthwise, what do you get? Describe the result.",
+   "expected_keywords": ["one", "single", "strip", "loop", "twice", "longer", "half"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_006", "category": "spatial_reasoning", "difficulty": "expert",
+   "question": "A 4-dimensional hypercube (tesseract) has 16 vertices, 32 edges, 24 faces. How many 3D cubic cells does it have? Just give the number.",
+   "expected_keywords": ["8"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}},
+
+  {"id": "iq_spatial_007", "category": "spatial_reasoning", "difficulty": "expert",
+   "question": "You have a solid sphere. You drill a cylindrical hole straight through the center. The hole is exactly 6 inches long (measured along the inside of the hole, not the drill bit length). What is the remaining volume of the sphere? Just give the answer in cubic inches, using pi.",
+   "expected_keywords": ["36", "pi", "36pi", "36*pi"], "expected_imports": [],
+   "scoring": {"has_code": 0.0, "has_correct_api": 1.0, "has_imports": 0.0, "is_runnable": 0.0, "cites_source": 0.0}}
+]

@@ -1,0 +1,342 @@
+[
+  {
+    "question_id": "iq_verbal_001",
+    "category": "verbal_analogy",
+    "score": 0.5,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.5
+    },
+    "answer": "Student.",
+    "elapsed_s": 6.208,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_002",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Screw.",
+    "elapsed_s": 5.965,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_003",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Hear.",
+    "elapsed_s": 6.933,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_004",
+    "category": "verbal_analogy",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Stars",
+    "elapsed_s": 6.262,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_005",
+    "category": "verbal_analogy",
+    "score": 0.6667,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.6666666666666666,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.6667
+    },
+    "answer": "Peaks (or Mountains).\n\nAn archipelago is a collection of islands; a mountain range is a collection of peaks/mountains.",
+    "elapsed_s": 6.612,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_verbal_006",
+    "category": "verbal_analogy",
+    "score": 0.3333,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.3333333333333333,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.3333
+    },
+    "answer": "**Painting**.\n\nA **palimpsest** is a manuscript where earlier text has been scraped off and written over, with traces of the original remaining. **Pentimento** is the same concept in painting \u2014 where earlier layers of paint become visible through the surface as the top layers become transparent over time.",
+    "elapsed_s": 10.448,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_verbal_007",
+    "category": "verbal_analogy",
+    "score": 0.25,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.25,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.25
+    },
+    "answer": "**Validity**\n\n*Apocryphal* describes something of doubtful authenticity \u2192 it undermines **authenticity**.\n*Specious* describes something that appears correct but is actually flawed \u2192 it undermines **validity**.",
+    "elapsed_s": 7.019,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_word_001",
+    "category": "word_problem",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "5",
+    "elapsed_s": 5.898,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_002",
+    "category": "word_problem",
+    "score": 0.5,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.5,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.5
+    },
+    "answer": "$0.05",
+    "elapsed_s": 5.616,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_003",
+    "category": "word_problem",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "47",
+    "elapsed_s": 5.845,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_004",
+    "category": "word_problem",
+    "score": 0.5714,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.5714285714285714,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.5714
+    },
+    "answer": "There's no missing dollar \u2014 it's an accounting trick. The $27 the guests paid **already includes** the bellboy's $2. You shouldn't add them; you should subtract:\n\n- $27 paid by guests = $25 (hotel) + $2 (bellboy)\n- $27 + $3 (refunded) = $30 \u2713\n\nThe misdirection is adding the bellboy's $2 to the $27, which double-counts it.",
+    "elapsed_s": 11.07,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_005",
+    "category": "word_problem",
+    "score": 0.8,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.8,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.8
+    },
+    "answer": "1. Light **Rope A at both ends** and **Rope B at one end** simultaneously.\n2. Rope A burns out in **30 minutes** (both ends meeting in the middle).\n3. At that moment, light the **other end of Rope B**. It has 30 minutes of burn left, but burning from both ends it finishes in **15 minutes**.\n\n30 + 15 = **45 minutes**.",
+    "elapsed_s": 7.872,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_word_006",
+    "category": "word_problem",
+    "score": 0.75,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.75,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.75
+    },
+    "answer": "Ask either guard: **\"If I asked the other guard which door leads to freedom, which door would he point to?\"**\n\nThen choose the **opposite** door.\n\n**Why it works:** The question creates a double filter \u2014 if you ask the truth-teller, he honestly reports the liar's lie (wrong door). If you ask the liar, he lies about the truth-teller's honest answer (also wrong door). Either way, you get the wrong door, so you pick the other one.",
+    "elapsed_s": 8.68,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_001",
+    "category": "spatial_reasoning",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "A triangle.",
+    "elapsed_s": 7.304,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_002",
+    "category": "spatial_reasoning",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "12",
+    "elapsed_s": 5.402,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_003",
+    "category": "spatial_reasoning",
+    "score": 0.25,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.25,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.25
+    },
+    "answer": "Northwest.",
+    "elapsed_s": 5.66,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "iq_spatial_004",
+    "category": "spatial_reasoning",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "6",
+    "elapsed_s": 6.137,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_005",
+    "category": "spatial_reasoning",
+    "score": 0.8571,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.8571428571428571,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.8571
+    },
+    "answer": "You get **one single loop** that is twice as long and half as wide as the original, with **two half-twists** (making it a regular two-sided strip, not a M\u00f6bius strip).",
+    "elapsed_s": 7.369,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_006",
+    "category": "spatial_reasoning",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 1.0
+    },
+    "answer": "8",
+    "elapsed_s": 7.309,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "iq_spatial_007",
+    "category": "spatial_reasoning",
+    "score": 0.25,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.25,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.25
+    },
+    "answer": "36\u03c0 cubic inches.",
+    "elapsed_s": 5.1,
+    "tokens_used": 0,
+    "passed": false
+  }
+]

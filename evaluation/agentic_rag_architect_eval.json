@@ -1,0 +1,31 @@
+[
+  {"id": "arch_001", "category": "rag_architect", "difficulty": "expert",
+   "question": "SCENARIO: MedReady is a 50-person medical equipment company. They have 15 years of maintenance logs (PDFs, Word docs, handwritten scan images), 200,000 purchase orders (Excel, CSV), and 3,000 equipment manuals (PDF, some scanned). Field technicians need to ask questions like 'What parts fail most on the XR-500 ventilator?' and 'Show me the maintenance history for serial number MR-2019-4477.' They have a $5,000 budget for hardware, no cloud allowed (HIPAA), and one part-time Python developer. Build them a complete RAG system. Include: architecture, technology choices with justifications, data pipeline, chunking strategy, embedding model selection, retrieval approach, LLM selection, deployment plan, and what could go wrong.",
+   "expected_keywords": ["chunk", "embed", "retriev", "vector", "ocr", "hipaa", "offline", "local", "pdf", "parse", "medical", "serial", "entity", "extract", "dedup", "index", "search", "hybrid", "bm25", "rerank", "hallucin", "confidence", "gpu", "vram", "privacy"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.15, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.05, "cites_source": 0.4}},
+
+  {"id": "arch_002", "category": "rag_architect", "difficulty": "expert",
+   "question": "SCENARIO: TruckFleet Inc operates 2,000 commercial trucks across 15 states. They have 8 years of GPS tracking data (500GB CSV), driver inspection reports (scanned forms), DOT compliance records (PDFs), fuel receipts (mixed formats), and repair shop invoices. The dispatcher needs to ask: 'Which trucks are overdue for brake inspections?', 'What's our average fuel cost per mile for the Midwest fleet?', and 'Show me all DOT violations for truck T-1847.' They have 3 old gaming PCs with GTX 1080s (8GB VRAM each), intermittent internet, and no dedicated IT staff. Build the RAG system. Include: what you'd do differently with limited VRAM, how you handle the intermittent connectivity, data quality issues you'd expect, and your honest assessment of what this system WON'T be able to do well.",
+   "expected_keywords": ["chunk", "embed", "vram", "quantiz", "small", "model", "offline", "aggregate", "structured", "tabular", "csv", "parse", "ocr", "scan", "inspect", "date", "time", "sql", "regex", "extract", "gps", "limit", "tradeoff", "fallback"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.15, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.05, "cites_source": 0.4}},
+
+  {"id": "arch_003", "category": "rag_architect", "difficulty": "expert",
+   "question": "SCENARIO: A law firm with 12 attorneys has 30 years of case files (2 million pages across 50,000 cases), client correspondence (emails exported as .eml and .msg), court filings (PDF), billing records (Excel), and legal research memos (Word). They need to ask: 'Find all precedents we've used for slip-and-fall cases involving commercial properties', 'What's our win rate on cases against XYZ Insurance?', and 'Has any attorney in the firm handled a case with similar facts to this brief?' (attaches a PDF). Budget is $15,000, must be air-gapped (client confidentiality), and they want it running in 2 weeks. Build it. Be honest about what 2 weeks can and cannot deliver. Include your phased rollout plan.",
+   "expected_keywords": ["phase", "chunk", "embed", "legal", "case", "precedent", "confidential", "air-gap", "offline", "ocr", "parse", "pdf", "email", "search", "semantic", "privilege", "metadata", "date", "attorney", "index", "mvp", "scope", "realist"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.15, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.05, "cites_source": 0.4}},
+
+  {"id": "arch_004", "category": "rag_architect", "difficulty": "expert",
+   "question": "CRITIQUE: A junior developer built a RAG system with these choices: ChromaDB for vector storage, recursive character splitting at 500 chars with 50 char overlap, OpenAI text-embedding-3-small via API, GPT-4o for generation, no reranking, no metadata filtering, single flat collection for all 100,000 documents, no evaluation framework, deployed on a shared office laptop. The system 'works' but users complain about slow responses, irrelevant results, and occasional hallucinated legal citations. You are the senior engineer brought in to fix this. What's wrong, what's the priority order of fixes, and what would the production-grade version look like?",
+   "expected_keywords": ["chunk", "overlap", "small", "rerank", "metadata", "filter", "collection", "separate", "index", "eval", "hallucin", "citation", "ground", "confidence", "latency", "batch", "cache", "gpu", "local", "cost", "hybrid", "bm25", "fts"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.15, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.05, "cites_source": 0.4}},
+
+  {"id": "arch_005", "category": "rag_architect", "difficulty": "expert",
+   "question": "DESIGN CHALLENGE: You have a corpus that is 60% narrative documents (maintenance reports, trip summaries, correspondence) and 40% structured data (spreadsheets, database exports, forms with fields). Users ask both 'Tell me about failures at Site Bravo' (narrative, semantic) and 'How many parts were ordered in Q3 2025?' (structured, exact). Design a router that sends each query to the right retrieval path. Include: how you detect query intent, what happens when a query is ambiguous (like 'What did we spend on Site Bravo failures last year?' which needs BOTH paths), your confidence scoring approach, and how you'd tune the router over time using production query logs.",
+   "expected_keywords": ["router", "semantic", "structured", "tabular", "aggregate", "intent", "classif", "regex", "pattern", "confidence", "hybrid", "both", "fallback", "log", "tune", "measure", "bias", "threshold", "ambiguous"],
+   "expected_imports": [],
+   "scoring": {"has_code": 0.15, "has_correct_api": 0.4, "has_imports": 0.0, "is_runnable": 0.05, "cites_source": 0.4}}
+]

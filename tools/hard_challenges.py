@@ -13,19 +13,20 @@ Each challenge is verified by running the generated code.
 """
 
 import ast
-import asyncio
 import json
 import os
 import re
 import sys
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 
-sys.stdout = open(sys.stdout.fileno(), mode="w", encoding="utf-8", buffering=1)
+# reconfigure, not re-open: a second wrapper around the same file descriptor
+# closes stdout for everything else in the process when it is collected.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 JCODER_ROOT = Path(__file__).resolve().parent.parent
 KNOWLEDGE_DIR = JCODER_ROOT / "data" / "agent_knowledge"
@@ -384,51 +385,95 @@ def _validate_code_safety(code: str) -> None:
                     )
 
 
-def _make_restricted_namespace() -> dict:
-    """Build a namespace dict with only safe builtins."""
-    safe_builtins = {
-        k: v for k, v in __builtins__.items()
-        if k not in {
-            "exec", "eval", "compile", "__import__",
-            "open", "input", "breakpoint", "exit", "quit",
-        }
-    } if isinstance(__builtins__, dict) else {
-        k: getattr(__builtins__, k) for k in dir(__builtins__)
-        if k not in {
-            "exec", "eval", "compile", "__import__",
-            "open", "input", "breakpoint", "exit", "quit",
-        } and not k.startswith("_")
-    }
-    return {"__builtins__": safe_builtins}
-
-
 class _CodeTimedOut(Exception):
     """Raised when generated code exceeds the execution timeout."""
 
 
-def _exec_with_timeout(code: str, ns: dict, timeout_s: int = 120) -> None:
-    """Execute code in a daemon thread with a timeout.
+_RESULT_MARK = "@@JCODER_RESULT@@"
 
-    Raises _CodeTimedOut if execution exceeds timeout_s seconds.
-    Raises any exception that the code itself raises.
+# Runs inside the child process: load the candidate, call its test_ functions,
+# print one JSON line with the outcome.
+_CHILD_RUNNER = """
+import asyncio, inspect, json, sys
+MARK = sys.argv[1]
+ns = {"__name__": "candidate"}
+try:
+    with open("candidate.py", encoding="utf-8") as fh:
+        exec(compile(fh.read(), "candidate.py", "exec"), ns)
+except SyntaxError as exc:
+    print(MARK + json.dumps({"syntax_error": str(exc)}))
+    sys.exit(0)
+except BaseException as exc:
+    print(MARK + json.dumps({"load_error": type(exc).__name__ + ": " + str(exc)}))
+    sys.exit(0)
+results = []
+for name in sorted(k for k in ns if k.startswith("test_") and callable(ns[k])):
+    func = ns[name]
+    try:
+        if inspect.iscoroutinefunction(func):
+            asyncio.run(func())
+        else:
+            func()
+        results.append([name, True, ""])
+    except Exception as exc:
+        results.append([name, False, str(exc)])
+print(MARK + json.dumps({"tests": results}))
+"""
+
+
+def _run_generated(code: str, timeout_s: int = 120) -> list:
+    """Run generated code and its ``test_`` functions in a separate process.
+
+    The code used to be ``exec``-ed inside this process behind a reduced
+    ``__builtins__``, which a few lines of Python can step around, and with
+    this process's API keys in reach.  It now runs under ``python -I`` in a
+    throwaway directory with a minimal environment and a hard timeout that
+    really stops it.  That limits accidents; it is not a security sandbox.
+
+    Returns ``[(test_name, passed, message), ...]``.  Raises SyntaxError,
+    _CodeTimedOut or RuntimeError the way the in-process version did.
     """
-    result = {"exc": None}
+    import subprocess
+    import tempfile
 
-    def _run():
+    with tempfile.TemporaryDirectory(prefix="jcoder_challenge_") as wd:
+        Path(wd, "candidate.py").write_text(code, encoding="utf-8")
+        Path(wd, "runner.py").write_text(_CHILD_RUNNER, encoding="utf-8")
+        env = {
+            key: os.environ[key]
+            for key in ("SYSTEMROOT", "SYSTEMDRIVE", "PATH", "PATHEXT", "COMSPEC")
+            if key in os.environ
+        }
+        env.update(TEMP=wd, TMP=wd, TMPDIR=wd, PYTHONIOENCODING="utf-8")
         try:
-            exec(compile(code, "<generated>", "exec"), ns)  # noqa: S102
-        except Exception as e:
-            result["exc"] = e
+            proc = subprocess.run(
+                [sys.executable, "-I", "runner.py", _RESULT_MARK],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout_s, cwd=wd, env=env,
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            raise _CodeTimedOut(
+                f"Generated code exceeded {timeout_s}s timeout") from None
 
-    worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
-    worker.join(timeout=timeout_s)
-    if worker.is_alive():
-        raise _CodeTimedOut(
-            f"Generated code exceeded {timeout_s}s timeout"
-        )
-    if result["exc"] is not None:
-        raise result["exc"]
+    outcome = None
+    for line in reversed(proc.stdout.splitlines()):
+        if line.startswith(_RESULT_MARK):
+            try:
+                outcome = json.loads(line[len(_RESULT_MARK):])
+            except ValueError:
+                outcome = None
+            break
+    if outcome is None:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:]
+        raise RuntimeError(
+            f"generated code exited with code {proc.returncode}"
+            + (f": {tail[0][:200]}" if tail else ""))
+    if "syntax_error" in outcome:
+        raise SyntaxError(outcome["syntax_error"])
+    if "load_error" in outcome:
+        raise RuntimeError(outcome["load_error"])
+    return [tuple(item) for item in outcome.get("tests", [])]
 
 
 def main():
@@ -470,28 +515,17 @@ def main():
             # Validate AST before execution -- reject dangerous imports
             _validate_code_safety(code)
 
-            ns = _make_restricted_namespace()
-            _exec_with_timeout(code, ns, timeout_s=120)
-
-            # Run any test_ functions
-            test_funcs = sorted(
-                [k for k in ns if k.startswith("test_")]
-            )
-            if test_funcs:
+            # Load the code and run its test_ functions out of process.
+            test_runs = _run_generated(code, timeout_s=120)
+            if test_runs:
                 test_pass = 0
                 test_fail = 0
-                for fname in test_funcs:
-                    try:
-                        func = ns[fname]
-                        # Handle async tests
-                        if asyncio.iscoroutinefunction(func):
-                            asyncio.run(func())
-                        else:
-                            func()
+                for fname, ok, message in test_runs:
+                    if ok:
                         print(f"    {fname}: PASS")
                         test_pass += 1
-                    except Exception as e:
-                        print(f"    {fname}: FAIL -- {e}")
+                    else:
+                        print(f"    {fname}: FAIL -- {message}")
                         test_fail += 1
 
                 if test_fail == 0:

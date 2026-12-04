@@ -41,8 +41,11 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.sqlite_owner import ClosingConnection
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +178,10 @@ def novelty_score(
     3. Citation velocity (citations / age in months)
     4. Deduplication (seen before = 0)
     """
+    # Sources return null for missing fields
+    title = title or ""
+    abstract = abstract or ""
+
     # Dedup check
     content_hash = hashlib.sha256(
         f"{title}:{abstract[:200]}".encode()).hexdigest()[:16]
@@ -185,7 +192,7 @@ def novelty_score(
     score = 0.0
 
     # Recency (0.0-0.3)
-    current_year = 2026
+    current_year = datetime.now(timezone.utc).year
     age_years = max(0, current_year - year)
     recency = max(0.0, 0.3 - age_years * 0.1)
     score += recency
@@ -208,7 +215,7 @@ def novelty_score(
     score += min(0.4, kw_score)
 
     # Citation velocity (0.0-0.2)
-    if year >= 2025 and citation_count > 0:
+    if year >= current_year - 1 and citation_count > 0:
         months = max(1, (current_year - year) * 12 + 6)
         velocity = citation_count / months
         score += min(0.2, velocity * 0.02)
@@ -234,7 +241,7 @@ class ParsedPaper:
     title: str
     abstract: str
     url: str
-    year: int = 2026
+    year: int = field(default_factory=lambda: datetime.now(timezone.utc).year)
     citation_count: int = 0
     has_code: bool = False
     code_url: str = ""
@@ -256,7 +263,7 @@ class ResearchStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -289,8 +296,9 @@ class ResearchStore:
 
     def store(self, paper: ParsedPaper) -> bool:
         """Store a paper. Returns True if new, False if duplicate."""
+        abstract = paper.abstract or ""
         content_hash = hashlib.sha256(
-            f"{paper.title}:{paper.abstract[:200]}".encode()
+            f"{paper.title}:{abstract[:200]}".encode()
         ).hexdigest()[:16]
 
         with self._connect() as conn:
@@ -309,7 +317,7 @@ class ResearchStore:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             """, (
                 content_hash, paper.source, paper.title,
-                paper.abstract[:2000], paper.url, paper.year,
+                abstract[:2000], paper.url, paper.year,
                 paper.citation_count, 1 if paper.has_code else 0,
                 paper.code_url, paper.novelty,
                 json.dumps(paper.relevance_keywords_hit),
@@ -338,11 +346,12 @@ class ResearchStore:
             ]
 
     def mark_processed(self, title: str) -> None:
-        content_hash = hashlib.sha256(title.encode()).hexdigest()[:16]
+        # Rows are keyed by sha256("title:abstract[:200]"), which cannot be
+        # rebuilt from the title alone, so match on the title column.
         with self._connect() as conn:
             conn.execute(
-                "UPDATE papers SET processed = 1 WHERE content_hash = ?",
-                (content_hash,),
+                "UPDATE papers SET processed = 1 WHERE title = ?",
+                (title,),
             )
             conn.commit()
 

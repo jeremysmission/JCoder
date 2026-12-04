@@ -1,0 +1,37 @@
+{
+  "module": "src/analysis/corpus_profiler.py",
+  "repo": "CorpusForge_Dev",
+  "reviewed_at": "2026-05-09T22:30:00-06:00",
+  "model": "jcoder-qwen27b",
+  "original_hash": "34374D1E779FB801",
+  "refactored_hash": "A67A8F51B3440D68",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\analysis\\corpus_profiler.py",
+  "validator_output": {
+    "status": "FAIL",
+    "issues": [
+      "CRITICAL: File starts with markdown fence",
+      "CRITICAL: File ends with markdown fence",
+      "CRITICAL: SyntaxError at line 1: invalid syntax",
+      "SUSPECT: Line 129 has # REFACTORED comment but surrounding code appears unchanged from original"
+    ]
+  },
+  "test_output": "not_run",
+  "commentary_scores": "not_scored_pre_rubric",
+  "refactoring_scores": {
+    "overall_grade": "C-",
+    "behavioral_preservation": 4,
+    "dead_code_detection": 3,
+    "python_idioms": 2,
+    "function_extraction": 4,
+    "error_handling": 4,
+    "performance_awareness": 1,
+    "hallucination_resistance": 2
+  },
+  "critical_failures": [
+    "Markdown fences in output (prompt bug, fixed)",
+    "Hallucinated rel_posix caching optimization",
+    "Missed real hot-path"
+  ],
+  "decision": "rejected",
+  "reason": "Syntax errors from markdown fences. Hallucinated optimization. Would need re-refactoring with fixed prompt."
+}

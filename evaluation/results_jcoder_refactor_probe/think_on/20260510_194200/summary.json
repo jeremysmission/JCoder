@@ -1,0 +1,46 @@
+{
+  "stamp": "20260510_194200",
+  "model": "jcoder-qwen27b-r2",
+  "think": true,
+  "num_ctx": 32768,
+  "num_predict": 8192,
+  "targets": 3,
+  "results": [
+    {
+      "file": "HybridRAG_V2_Dev3/src\\query\\po_aggregation_executor.py",
+      "context_mode": "full",
+      "comments_count": 0,
+      "first_elapsed_s": 316.641,
+      "first_prompt_tokens": 15445,
+      "first_eval_tokens": 8192,
+      "first_commentary_update": false,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    },
+    {
+      "file": "HybridRAG_V2_Dev3/src\\query\\vector_retriever.py",
+      "context_mode": "full",
+      "comments_count": 137,
+      "first_elapsed_s": 307.538,
+      "first_prompt_tokens": 13985,
+      "first_eval_tokens": 8192,
+      "first_commentary_update": false,
+      "followup_ran": true,
+      "followup_commentary_update": true,
+      "contains_think_tag": false
+    },
+    {
+      "file": "CorpusForge_Dev/src\\download\\syncer.py",
+      "context_mode": "full",
+      "comments_count": 64,
+      "first_elapsed_s": 99.385,
+      "first_prompt_tokens": 8398,
+      "first_eval_tokens": 2577,
+      "first_commentary_update": true,
+      "followup_ran": false,
+      "followup_commentary_update": null,
+      "contains_think_tag": false
+    }
+  ]
+}

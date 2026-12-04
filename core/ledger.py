@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.sqlite_owner import ClosingConnection
+
 
 @dataclass(frozen=True)
 class RunRecord:
@@ -37,7 +39,7 @@ class ExperimentLedger:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        return sqlite3.connect(str(self.db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:

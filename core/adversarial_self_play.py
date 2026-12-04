@@ -42,7 +42,17 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.llm_text import strip_reasoning
+from core.recency import (
+    DEFAULT_FLOOR,
+    DEFAULT_HALF_LIFE_DAYS,
+    DEFAULT_STRENGTH,
+    blend,
+    parse_timestamp,
+)
+from core.reflection import _SCORE_RE, _extract_score
 from core.runtime import Runtime
+from core.sqlite_owner import ClosingConnection
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +90,7 @@ class SelfPlayResult:
     hardest_failures: List[Dict[str, str]]  # worst failures for review
     failed_rounds: int = 0
     total_ms: float = 0.0
+    targeted_chunks: int = 0  # chunks drawn more often for past failures
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +161,10 @@ class AdversarialSelfPlay:
         answer_fn: Callable[[str], str],
         db_path: str = "_self_play/games.db",
         seed: int = 42,
+        recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = DEFAULT_STRENGTH,
+        recency_floor: float = DEFAULT_FLOOR,
+        target_weaknesses: bool = True,
     ):
         """
         Args:
@@ -157,16 +172,25 @@ class AdversarialSelfPlay:
             answer_fn: The actual RAG pipeline answer function
                        answer_fn(question) -> answer_text
             db_path: SQLite for game history
+            recency_half_life_days / recency_strength / recency_floor:
+                how much a recent failure outweighs an old one when past
+                games are read back (core.recency.blend; strength 0 = all
+                failures count the same)
+            target_weaknesses: draw chunks that failed before more often
         """
         self.runtime = runtime
         self.answer_fn = answer_fn
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
+        self.target_weaknesses = target_weaknesses
         self.rng = random.Random(seed)
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -212,6 +236,7 @@ class AdversarialSelfPlay:
         """
         t0 = time.time()
         outcomes: List[ChallengeOutcome] = []
+        challenges: Dict[str, Challenge] = {}
         failed_rounds = 0
 
         games = [
@@ -220,15 +245,27 @@ class AdversarialSelfPlay:
             ("ambiguity", self._gen_ambiguity_challenge),
         ]
 
+        # Past games are read back here: chunks whose challenges failed
+        # (recent failures most) are drawn more often.  None = uniform.
+        weights = self._chunk_weights(code_chunks)
+
         for game_name, gen_fn in games:
             difficulty = difficulty_start
             for _ in range(rounds_per_game):
-                chunk = self.rng.choice(code_chunks) if code_chunks else {}
+                if weights:
+                    chunk = self.rng.choices(code_chunks, weights=weights)[0]
+                else:
+                    chunk = self.rng.choice(code_chunks) if code_chunks else {}
                 try:
                     challenge = gen_fn(chunk, min(1.0, difficulty))
                     if challenge:
                         outcome = self._evaluate_challenge(challenge)
+                        if outcome.failure_mode == "answer_error":
+                            # The verifier never answered.  That is an
+                            # outage, not a weakness (and not a refusal).
+                            raise RuntimeError(outcome.verifier_answer[:200])
                         outcomes.append(outcome)
+                        challenges[challenge.challenge_id] = challenge
                         self._persist(challenge, outcome)
 
                         # Adaptive difficulty: increase on success, decrease on failure
@@ -256,10 +293,18 @@ class AdversarialSelfPlay:
             else:
                 weakness[oc.failure_mode] = weakness.get(oc.failure_mode, 0) + 1
                 if len(hardest_failures) < 5:
+                    ch = challenges.get(oc.challenge_id)
                     hardest_failures.append({
                         "challenge_id": oc.challenge_id,
                         "answer_snippet": oc.verifier_answer[:200],
                         "failure_mode": oc.failure_mode,
+                        # Without these a consumer only has the wrong
+                        # answer and cannot tell what was asked.
+                        "game": ch.game if ch else "",
+                        "question": ch.question if ch else "",
+                        "expected_behavior": (
+                            ch.expected_behavior[:300] if ch else ""
+                        ),
                     })
 
         total = len(outcomes)
@@ -271,7 +316,44 @@ class AdversarialSelfPlay:
             hardest_failures=hardest_failures,
             failed_rounds=failed_rounds,
             total_ms=(time.time() - t0) * 1000,
+            targeted_chunks=sum(1 for w in weights or [] if w > 1.0),
         )
+
+    def _chunk_weights(
+        self, code_chunks: List[Dict[str, str]],
+    ) -> Optional[List[float]]:
+        """Sampling weight per chunk from the failures recorded against it.
+
+        1.0 plus the recency-blended number of failed challenges generated
+        from that chunk (capped, so one chunk cannot take over a session).
+        Returns None when nothing matches: the draw is then uniform.
+        """
+        if not self.target_weaknesses or not code_chunks:
+            return None
+        try:
+            with self._connect() as conn:
+                rows = conn.execute("""
+                    SELECT c.source_context,
+                           COALESCE(o.evaluated_at, c.generated_at)
+                    FROM outcomes o
+                    JOIN challenges c ON o.challenge_id = c.challenge_id
+                    WHERE o.correct_behavior = 0
+                    ORDER BY 2 DESC LIMIT 2000
+                """).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("Could not read past games: %s", exc)
+            return None
+        now = time.time()
+        failed: Dict[str, float] = {}
+        for context, ts in rows:
+            failed[context] = failed.get(context, 0.0) + blend(
+                1.0, ts, now, self.recency_half_life_days,
+                self.recency_strength, self.recency_floor)
+        weights = [
+            1.0 + min(3.0, failed.get(str(chunk.get("content", ""))[:500], 0.0))
+            for chunk in code_chunks
+        ]
+        return weights if any(w > 1.0 for w in weights) else None
 
     def _gen_hardness_challenge(
         self, chunk: Dict[str, str], difficulty: float
@@ -293,6 +375,7 @@ class AdversarialSelfPlay:
             temperature=0.7 + difficulty * 0.2,
             max_tokens=256,
         )
+        raw = strip_reasoning(raw or "")
 
         # Parse Q: and A: lines
         q_match = re.search(r"Q:\s*(.+?)(?:\n|$)", raw)
@@ -302,6 +385,11 @@ class AdversarialSelfPlay:
 
         question = q_match.group(1).strip()
         expected = a_match.group(1).strip() if a_match else ""
+        if not expected:
+            # A hardness challenge without a reference answer cannot be
+            # judged (_judge_hardness would score it as correct), so it
+            # is not a challenge at all.
+            return None
         cid = hashlib.sha256(f"{question}:{time.time()}".encode()).hexdigest()[:12]
 
         return Challenge(
@@ -330,6 +418,7 @@ class AdversarialSelfPlay:
             temperature=0.8,
             max_tokens=256,
         )
+        raw = strip_reasoning(raw or "")
 
         q_match = re.search(r"Q:\s*(.+?)(?:\n|$)", raw)
         trap_match = re.search(r"TRAP:\s*(.+?)(?:\n|$)", raw)
@@ -366,6 +455,7 @@ class AdversarialSelfPlay:
             temperature=0.8,
             max_tokens=256,
         )
+        raw = strip_reasoning(raw or "")
 
         q_match = re.search(r"Q:\s*(.+?)(?:\n|$)", raw)
         amb_match = re.search(r"AMBIGUITY:\s*(.+?)(?:\n|$)", raw, re.DOTALL)
@@ -389,14 +479,21 @@ class AdversarialSelfPlay:
     def _evaluate_challenge(self, challenge: Challenge) -> ChallengeOutcome:
         """Run the actual RAG pipeline on a challenge and judge the result."""
         t0 = time.time()
+        errored = False
         try:
             answer = self.answer_fn(challenge.question)
+            answer = "" if answer is None else str(answer)
         except Exception as e:
             answer = f"ERROR: {e}"
+            errored = True
         latency = (time.time() - t0) * 1000
 
         # Judge based on game type
-        if challenge.game == "hardness":
+        if errored:
+            # Not judged: "ERROR: model not found" contains a refusal phrase
+            # and used to count as a correctly refused trick question.
+            correct, failure, confidence = False, "answer_error", 0.0
+        elif challenge.game == "hardness":
             correct, failure, confidence = self._judge_hardness(challenge, answer)
         elif challenge.game == "trick":
             correct, failure, confidence = self._judge_trick(challenge, answer)
@@ -420,6 +517,9 @@ class AdversarialSelfPlay:
         """Judge a hardness challenge answer."""
         if not challenge.expected_behavior:
             return True, "none", 0.5
+        if not answer.strip():
+            # Nothing to grade; do not ask a judge to rate an empty answer.
+            return False, "wrong_answer", 0.0
 
         prompt = _VERIFY_ANSWER_PROMPT.format(
             question=challenge.question,
@@ -431,7 +531,13 @@ class AdversarialSelfPlay:
             system_prompt="You are an answer evaluator.",
             temperature=0.0, max_tokens=8,
         )
-        score = self._parse_score(raw)
+        verdict = strip_reasoning(raw or "")
+        if not _SCORE_RE.search(verdict):
+            # _parse_score would fall back to 0.5, which counts as correct.
+            # No verdict means the round did not happen (play_session
+            # records it as a failed round), not that the answer was right.
+            raise ValueError("unparseable judge output: %r" % verdict[:80])
+        score = self._parse_score(verdict)
         correct = score >= 0.5
         failure = "none" if correct else "wrong_answer"
         return correct, failure, score
@@ -450,11 +556,44 @@ class AdversarialSelfPlay:
         answer_lower = answer.lower()
         refused = any(s in answer_lower for s in refusal_signals)
 
+        # The phrases are only a guess: "not in the" occurs in confident
+        # wrong answers, and "there is no baz_method" matches none of them.
+        # When the judge gives a verdict, the verdict decides.
+        score = self._refusal_score(challenge, answer)
+        if score is not None:
+            if score >= 0.5:
+                return True, "none", score
+            return False, "missed_refusal", score
+
         if refused:
             return True, "none", 0.8
 
         # Fell for the trick
         return False, "missed_refusal", 0.2
+
+    def _refusal_score(
+        self, challenge: Challenge, answer: str
+    ) -> Optional[float]:
+        """Judge's 0.0-1.0 rating of how well the trap was avoided, or None
+        when there is no answer to rate or no usable verdict."""
+        if not answer.strip():
+            return None
+        prompt = _VERIFY_REFUSAL_PROMPT.format(
+            question=challenge.question,
+            trap=challenge.expected_behavior[:300],
+            actual=answer[:300],
+        )
+        try:
+            raw = self.runtime.generate(
+                question=prompt, context_chunks=[],
+                system_prompt="You are an answer evaluator.",
+                temperature=0.0, max_tokens=8,
+            )
+        except Exception as exc:
+            logger.warning("Refusal judge failed: %s", exc)
+            return None
+        verdict = strip_reasoning(raw or "") if isinstance(raw, str) else ""
+        return _extract_score(verdict) if _SCORE_RE.search(verdict) else None
 
     def _judge_ambiguity(
         self, challenge: Challenge, answer: str
@@ -477,9 +616,12 @@ class AdversarialSelfPlay:
 
     @staticmethod
     def _parse_score(text: str) -> float:
-        """Extract 0-10 score from LLM output."""
-        m = re.search(r"\b(10|[0-9])\b", text.strip())
-        return int(m.group(1)) / 10.0 if m else 0.5
+        """Extract 0-10 score from LLM output (0.5 when there is none).
+
+        The shared parser reads a fraction such as "0.8" as 0.8; taking the
+        first digit made it 0.0, a wrong answer.
+        """
+        return _extract_score(text)
 
     def _persist(self, challenge: Challenge, outcome: ChallengeOutcome) -> None:
         try:
@@ -514,23 +656,83 @@ class AdversarialSelfPlay:
                 exc,
             )
 
-    def weakness_analysis(self, limit: int = 50) -> Dict[str, Any]:
-        """Analyze historical weaknesses from all past games."""
-        with self._connect() as conn:
-            cur = conn.execute("""
-                SELECT c.game, o.failure_mode, COUNT(*) as cnt,
-                       AVG(o.confidence) as avg_conf
-                FROM outcomes o JOIN challenges c ON o.challenge_id = c.challenge_id
-                WHERE o.correct_behavior = 0
-                GROUP BY c.game, o.failure_mode
-                ORDER BY cnt DESC LIMIT ?
-            """, (limit,))
-            rows = cur.fetchall()
+    _FAILED_AT = "COALESCE(o.evaluated_at, c.generated_at)"
 
+    @staticmethod
+    def _cutoff(since: Any) -> Optional[float]:
+        if since is None:
+            return None
+        cutoff = parse_timestamp(since)
+        if cutoff is None:
+            raise ValueError(f"since is not a time: {since!r}")
+        return cutoff
+
+    def weakness_analysis(
+        self, limit: int = 50, since: Any = None,
+    ) -> Dict[str, Any]:
+        """Analyze historical weaknesses from past games.
+
+        Ordered by failure count with recent failures counting for more
+        (``recent_weight``); ``last_seen`` is the newest failure of each
+        kind.  ``since`` (epoch, ISO-8601 string or datetime) restricts the
+        analysis to failures recorded after that time.
+        """
+        cutoff = self._cutoff(since)
+        where = (f"WHERE o.correct_behavior = 0 "
+                 f"AND (? IS NULL OR {self._FAILED_AT} >= ?)")
+        with self._connect() as conn:
+            rows = conn.execute(f"""
+                SELECT c.game, o.failure_mode, COUNT(*) as cnt,
+                       AVG(o.confidence) as avg_conf,
+                       MAX({self._FAILED_AT}) as last_seen
+                FROM outcomes o JOIN challenges c ON o.challenge_id = c.challenge_id
+                {where}
+                GROUP BY c.game, o.failure_mode
+                ORDER BY cnt DESC
+            """, (cutoff, cutoff)).fetchall()
+            weight = {(r[0], r[1]): float(r[2]) for r in rows}
+            if self.recency_strength > 0:
+                now = time.time()
+                weight = dict.fromkeys(weight, 0.0)
+                for game, mode, ts in conn.execute(f"""
+                    SELECT c.game, o.failure_mode, {self._FAILED_AT}
+                    FROM outcomes o JOIN challenges c ON o.challenge_id = c.challenge_id
+                    {where}
+                """, (cutoff, cutoff)):
+                    weight[(game, mode)] += blend(
+                        1.0, ts, now, self.recency_half_life_days,
+                        self.recency_strength, self.recency_floor)
+
+        # Stable sort: with strength 0 the weight is the count, which is
+        # the order the query already returned.
+        rows.sort(key=lambda r: weight[(r[0], r[1])], reverse=True)
         return {
             "weaknesses": [
                 {"game": r[0], "failure_mode": r[1],
-                 "count": r[2], "avg_confidence": round(r[3], 3)}
-                for r in rows
+                 "count": r[2], "avg_confidence": round(r[3] or 0.0, 3),
+                 "last_seen": parse_timestamp(r[4]),
+                 "recent_weight": round(weight[(r[0], r[1])], 3)}
+                for r in rows[:max(0, limit)]
             ]
         }
+
+    def recent_failures(
+        self, since: Any = None, limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Failed challenges newest first (``since`` as in weakness_analysis)."""
+        cutoff = self._cutoff(since)
+        with self._connect() as conn:
+            rows = conn.execute(f"""
+                SELECT c.challenge_id, c.game, c.question, c.expected_behavior,
+                       c.difficulty, o.failure_mode, {self._FAILED_AT}
+                FROM outcomes o JOIN challenges c ON o.challenge_id = c.challenge_id
+                WHERE o.correct_behavior = 0
+                  AND (? IS NULL OR {self._FAILED_AT} >= ?)
+                ORDER BY 7 DESC, o.rowid DESC LIMIT ?
+            """, (cutoff, cutoff, max(0, int(limit)))).fetchall()
+        return [
+            {"challenge_id": r[0], "game": r[1], "question": r[2],
+             "expected_behavior": r[3], "difficulty": r[4],
+             "failure_mode": r[5], "evaluated_at": parse_timestamp(r[6])}
+            for r in rows
+        ]

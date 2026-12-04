@@ -230,6 +230,27 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "lesson_evidence",
+            "description": (
+                "Show a playbook lesson (ids like L3 in the Playbook section) "
+                "with the earlier runs it was learned from, to check whether "
+                "it fits the current situation before relying on it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "lesson_id": {
+                        "type": "string",
+                        "description": "The lesson id, e.g. L3",
+                    },
+                },
+                "required": ["lesson_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "memory_store",
             "description": (
                 "Store a piece of learned knowledge in the agent's memory "
@@ -417,6 +438,55 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "use_skill",
+            "description": (
+                "Load a skill: written instructions for a particular kind of "
+                "work. Call it before starting when the task matches a skill "
+                "listed in the system prompt, then follow what it returns."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "The skill's id as listed under Skills",
+                    },
+                },
+                "required": ["skill_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_skill_file",
+            "description": (
+                "Read a text file that comes with a skill (a reference "
+                "document or a script), by its path inside the skill's folder."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "The skill's id",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Path relative to the skill's folder, e.g. references/checks.md",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Character to start from, for long files (default: 0)",
+                    },
+                },
+                "required": ["skill_id", "path"],
             },
         },
     },

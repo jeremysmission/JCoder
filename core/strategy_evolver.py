@@ -22,6 +22,12 @@ The evolver:
 
 This is Darwinian retrieval — strategies that produce good answers
 reproduce, strategies that fail die off.
+
+Recency (core/recency.py): selection ranks a strategy on its lifetime
+average mixed with a recency-weighted average of its recorded outcomes
+(``recency_strength`` of the latter), so a strategy that has started to do
+better or worse lately moves in the ranking before the lifetime mean
+catches up.  Strength 0 is the lifetime-only ranking.
 """
 
 from __future__ import annotations
@@ -35,6 +41,10 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, since_epoch
+from core.sqlite_owner import ClosingConnection
 
 logger = logging.getLogger(__name__)
 
@@ -95,14 +105,25 @@ class StrategyEvolver:
     MUTATION_RATE = 0.3
     TOURNAMENT_SIZE = 3
 
-    def __init__(self, db_path: str = "data/strategy_evolver.db"):
+    # Outcome rows kept (one per strategy and query); oldest go first.
+    MAX_OUTCOMES = 50_000
+
+    def __init__(
+        self,
+        db_path: str = "data/strategy_evolver.db",
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
+    ):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._init_db()
         self._ensure_seed_strategies()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        return sqlite3.connect(str(self.db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -174,9 +195,12 @@ class StrategyEvolver:
         qtype = classify_query(query)
 
         with self._connect() as conn:
+            # Untried strategies sort first so new children are not cut off
+            # by the LIMIT before they have ever been scored.
             rows = conn.execute(
-                "SELECT config FROM strategies WHERE query_type = ? "
-                "ORDER BY avg_score DESC LIMIT ?",
+                "SELECT config, avg_score, use_count, win_count "
+                "FROM strategies WHERE query_type = ? "
+                "ORDER BY (use_count = 0) DESC, avg_score DESC LIMIT ?",
                 (qtype, self.POOL_SIZE),
             ).fetchall()
 
@@ -185,12 +209,31 @@ class StrategyEvolver:
                 strategy_id="default", query_type=qtype,
             )
 
-        # Tournament selection: pick best from random subset
-        candidates = [json.loads(r[0]) for r in rows]
+        # Tournament selection: pick best from random subset.
+        # The live stats are the table columns (record_outcome updates
+        # those); the numbers inside the config JSON are frozen at insert.
+        recent = self._recent_scores(qtype)
+        strength = min(1.0, max(0.0, self.recency.strength))
+        candidates = []
+        for cfg, avg_score, use_count, win_count in rows:
+            cand = json.loads(cfg)
+            cand["avg_score"] = avg_score or 0.0
+            if self.recency.enabled and cand.get("strategy_id") in recent:
+                # Lifetime mean mixed with what the strategy did lately.
+                cand["avg_score"] = (
+                    (1.0 - strength) * cand["avg_score"]
+                    + strength * recent[cand["strategy_id"]]
+                )
+            cand["use_count"] = use_count or 0
+            cand["win_count"] = win_count or 0
+            candidates.append(cand)
         tournament = random.sample(
             candidates, min(self.TOURNAMENT_SIZE, len(candidates)),
         )
-        best = max(tournament, key=lambda c: c.get("avg_score", 0))
+        best = max(
+            tournament,
+            key=lambda c: (c["use_count"] == 0, c["avg_score"]),
+        )
         return RetrievalStrategy(**{
             k: v for k, v in best.items()
             if k in RetrievalStrategy.__dataclass_fields__
@@ -222,18 +265,75 @@ class StrategyEvolver:
                 (score, score, strategy_id),
             )
 
+    def _recent_scores(self, query_type: str,
+                       now: Optional[float] = None) -> Dict[str, float]:
+        """Recency-weighted mean outcome per strategy for one query type."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT strategy_id, score, timestamp FROM outcomes "
+                "WHERE query_type = ?",
+                (query_type,),
+            ).fetchall()
+        totals: Dict[str, List[float]] = {}
+        for strategy_id, score, stamp in rows:
+            weight = self.recency.weight(stamp, now)
+            entry = totals.setdefault(strategy_id, [0.0, 0.0])
+            entry[0] += weight * (score or 0.0)
+            entry[1] += weight
+        return {
+            sid: weighted / weight_sum
+            for sid, (weighted, weight_sum) in totals.items() if weight_sum > 0
+        }
+
+    def recent_outcomes(self, since: Any = None,
+                        limit: int = 20) -> List[Dict[str, Any]]:
+        """Outcomes recorded lately, newest first: what is new since a time
+        (``since``: epoch seconds or an ISO time)."""
+        cutoff = since_epoch(since)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT strategy_id, query_type, score, timestamp "
+                "FROM outcomes WHERE timestamp >= ? "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (cutoff if cutoff is not None else 0.0, max(0, limit)),
+            ).fetchall()
+        return [
+            {"strategy_id": r[0], "query_type": r[1], "score": r[2],
+             "timestamp": r[3]}
+            for r in rows
+        ]
+
+    def prune_old(self, keep: int = 0) -> int:
+        """Delete the oldest outcome rows beyond *keep* (defaults to
+        MAX_OUTCOMES).  Strategy averages are stored on the strategies and
+        are not affected.  Returns the number of rows deleted."""
+        keep = keep or self.MAX_OUTCOMES
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM outcomes WHERE outcome_id NOT IN "
+                "(SELECT outcome_id FROM outcomes "
+                "ORDER BY timestamp DESC LIMIT ?)",
+                (keep,),
+            )
+            return cur.rowcount
+
     def evolve(self) -> int:
         """Run one generation of evolution. Returns number of new strategies."""
         with self._connect() as conn:
             # Get all strategies grouped by type
             rows = conn.execute(
-                "SELECT config FROM strategies ORDER BY avg_score DESC"
+                "SELECT config, use_count FROM strategies "
+                "ORDER BY avg_score DESC"
             ).fetchall()
 
         if len(rows) < 4:
             return 0
 
-        strategies = [json.loads(r[0]) for r in rows]
+        strategies = []
+        for cfg, use_count in rows:
+            strat = json.loads(cfg)
+            strat["use_count"] = use_count or 0
+            strategies.append(strat)
         by_type = {}
         for s in strategies:
             by_type.setdefault(s["query_type"], []).append(s)
@@ -243,8 +343,23 @@ class StrategyEvolver:
             if len(pool) < 2:
                 continue
 
-            # Kill bottom 25%
+            # Kill bottom 25% -- but only strategies that were actually
+            # tried, so an unscored child is never removed untested.
             keep = pool[:max(2, int(len(pool) * 0.75))]
+            drop = [
+                s["strategy_id"] for s in pool[len(keep):]
+                if s["use_count"] >= 3
+            ]
+            if drop:
+                with self._connect() as conn:
+                    conn.executemany(
+                        "DELETE FROM strategies WHERE strategy_id = ?",
+                        [(sid,) for sid in drop],
+                    )
+
+            # Pool is full: do not breed until losers have been culled.
+            if len(pool) - len(drop) >= self.POOL_SIZE:
+                continue
 
             # Mutate top performers
             for parent in keep[:3]:

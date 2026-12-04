@@ -3,8 +3,7 @@
 Sends each question to the API with optional RAG context from
 federated search, scores using AgentEvalRunner's deterministic scorer.
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/run_eval_api.py --model gpt-4.1-mini --max 5
     python scripts/run_eval_api.py --model gpt-5.4 --rag
     python scripts/run_eval_api.py --model gpt-5.4 --rag --category python
@@ -26,6 +25,7 @@ if sys.platform == "win32":
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
+from core.llm_text import strip_reasoning
 from evaluation.agent_eval_runner import AgentEvalRunner, EvalResult
 
 try:
@@ -33,6 +33,26 @@ try:
 except ImportError:
     print("[FAIL] httpx not installed")
     sys.exit(1)
+
+
+ERROR_PREFIXES = ("[ERROR", "[TIMEOUT")
+MAX_CONSECUTIVE_ERRORS = 3
+
+
+def is_error_answer(answer) -> bool:
+    """True for a placeholder answer written when the API call failed."""
+    return isinstance(answer, str) and answer.startswith(ERROR_PREFIXES)
+
+
+def load_completed(results_path: Path) -> dict:
+    """Previously scored rows by question id; failed rows are left out so they re-run."""
+    completed: dict[str, dict] = {}
+    if results_path.exists():
+        with open(results_path, "r", encoding="utf-8") as f:
+            for r in json.load(f):
+                if not is_error_answer(r.get("answer")):
+                    completed[r["question_id"]] = r
+    return completed
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +115,9 @@ def _query_api(
     usage = data.get("usage", {})
     tokens = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
 
-    return msg.get("content", ""), tokens, elapsed
+    # Reasoning models served over an OpenAI-compatible API may inline
+    # <think>...</think>; it must not be scored as the answer.
+    return strip_reasoning(msg.get("content", "") or ""), tokens, elapsed
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +128,9 @@ def _build_rag(data_dir: str, max_indexes: int = 0):
     """Build federated search from FTS5 indexes for RAG context."""
     from agent.config_loader import load_agent_config, _build_federated, _discover_fts5_indexes
 
-    config = load_agent_config()
+    # Index paths only: retrieval here needs no model server, so no
+    # provider is resolved (and a detached JCoder still gets its context).
+    config = load_agent_config(resolve_provider=False)
     if data_dir:
         config.federated_data_dir = data_dir
 
@@ -164,7 +188,7 @@ def _estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
 # Main
 # ---------------------------------------------------------------------------
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Run eval with OpenAI API model")
     parser.add_argument("--model", default="gpt-4.1-mini", help="Model name")
     parser.add_argument("--endpoint", default="https://api.openai.com/v1")
@@ -179,11 +203,13 @@ def main():
     parser.add_argument("--rag-dir", default="", help="FTS5 index directory for RAG")
     parser.add_argument("--rag-top-k", type=int, default=5, help="RAG retrieval top-k")
     parser.add_argument("--budget", type=float, default=5.0, help="Max spend in USD (0=unlimited)")
-    args = parser.parse_args()
+    parser.add_argument("--api-key-env", default="OPENAI_API_KEY",
+                        help="Env var holding the bearer key for --endpoint")
+    args = parser.parse_args(argv)
 
-    api_key = os.environ.get("OPENAI_API_KEY", "")
+    api_key = os.environ.get(args.api_key_env, "")
     if not api_key:
-        print("[FAIL] OPENAI_API_KEY not set")
+        print(f"[FAIL] {args.api_key_env} not set")
         sys.exit(1)
 
     # Output directory
@@ -239,12 +265,15 @@ def main():
     results_path = output_dir / "eval_results.json"
     completed: dict[str, dict] = {}
     if not args.no_resume and results_path.exists():
-        with open(results_path, "r", encoding="utf-8") as f:
-            for r in json.load(f):
-                completed[r["question_id"]] = r
+        completed = load_completed(results_path)
         print(f"Resuming: {len(completed)} previously completed\n")
+        from evaluation.agent_eval_runner import scorer_version_note
+        if scorer_version_note(completed.values()):
+            print(scorer_version_note(completed.values()) + "\n")
 
     results: list[EvalResult] = []
+    errored: list[str] = []
+    consecutive_errors = 0
     total = len(qs)
     t0_all = time.time()
     total_input = 0
@@ -256,7 +285,7 @@ def main():
 
         if qid in completed:
             prev = completed[qid]
-            results.append(EvalResult(**prev))
+            results.append(EvalResult.from_stored(prev))
             print(f"  [{idx}/{total}] {qid}: RESUMED (score={prev['score']:.2f})")
             continue
 
@@ -278,8 +307,16 @@ def main():
                 timeout=args.timeout,
             )
         except Exception as e:
-            answer = f"[ERROR: {e}]"
-            tokens = 0
+            # A failed call is not an answer: do not score or save it, so the
+            # question runs again on the next (resumed) invocation.
+            errored.append(qid)
+            consecutive_errors += 1
+            print(f" [ERROR: {type(e).__name__}: {e}] -- not recorded")
+            if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                print(f"[FAIL] {consecutive_errors} consecutive failures; stopping")
+                break
+            continue
+        consecutive_errors = 0
         elapsed = time.time() - t0
 
         sub = runner.score_answer(q, answer)
@@ -307,10 +344,11 @@ def main():
         tag = "PASS" if er.passed else "FAIL"
         print(f" {tag} (score={er.score:.2f}, {er.elapsed_s:.1f}s, ${total_cost:.3f})")
 
-        # Incremental save
+        # Incremental save: everything completed so far, including resumed
+        # rows outside this invocation's --max/--category filter.
         tmp = results_path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump([asdict(r) for r in results], f, indent=2)
+            json.dump(list(completed.values()), f, indent=2)
         tmp.replace(results_path)
 
     wall_time = time.time() - t0_all
@@ -329,6 +367,7 @@ def main():
         "estimated_cost_usd": round(total_cost, 4),
         "wall_time_s": round(wall_time, 1),
         "questions_run": len([r for r in results if r.elapsed_s > 0]),
+        "questions_errored": errored,
     }
     cost_path = output_dir / "cost_summary.json"
     with open(cost_path, "w", encoding="utf-8") as f:
@@ -352,6 +391,13 @@ def main():
         print(f"  {w['id']}: {w['score']:.4f}")
     print(f"{'='*60}")
 
+    if errored:
+        print(f"[WARN] {len(errored)} question(s) failed and were NOT scored or saved "
+              f"({', '.join(errored[:5])}{'...' if len(errored) > 5 else ''}); "
+              f"re-run to retry them. The summary above covers {len(results)} of {total}.")
+        return 2
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

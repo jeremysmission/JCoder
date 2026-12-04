@@ -125,7 +125,15 @@ def ingest_ds1000(index_dir: str, max_records: int = 0) -> Dict:
         for i, line in enumerate(f):
             if max_records and i >= max_records:
                 break
-            rec = json.loads(line)
+            if not line.strip():
+                continue  # blank line (e.g. trailing newline)
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError as exc:
+                print(f"  [WARN] ds1000 line {i + 1} skipped: {exc}")
+                continue
+            if not isinstance(rec, dict):
+                continue
             meta = rec.get("metadata", {})
             lib = meta.get("library", "unknown")
             pid = meta.get("problem_id", i)
@@ -288,7 +296,15 @@ def ingest_humanevalpack(index_dir: str) -> Dict:
 
         with open(os.path.join(base, fname), "r", encoding="utf-8") as f:
             for line in f:
-                rec = json.loads(line)
+                if not line.strip():
+                    continue  # blank line (e.g. trailing newline)
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    print(f"  [WARN] {fname}: line skipped: {exc}")
+                    continue
+                if not isinstance(rec, dict):
+                    continue
                 task_id = rec.get("task_id", "")
 
                 parts = []

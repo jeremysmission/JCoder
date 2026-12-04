@@ -18,6 +18,7 @@ import json
 import sqlite3
 import threading
 import time
+import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -42,6 +43,18 @@ class QueryEvent:
     feedback: Optional[str] = None  # "good" | "bad" | None
 
 
+def _close_connections(conns: list, lock: threading.Lock) -> None:
+    """Close every ``(thread_ref, connection)`` in ``conns`` and empty it."""
+    with lock:
+        pending = [conn for _thread_ref, conn in conns]
+        conns.clear()
+    for conn in pending:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
 class TelemetryStore:
     """Append-only query telemetry for self-learning feedback loops."""
 
@@ -49,27 +62,58 @@ class TelemetryStore:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
+        # Every open connection with a weak reference to its thread, so
+        # close() can release the ones other threads opened.
+        self._conns_lock = threading.Lock()
+        self._all_conns: list = []
+        # A store that is dropped without close() still closes its
+        # connections explicitly; leaving them to the garbage collector is
+        # reported as "ResourceWarning: unclosed database" since Python 3.13.
+        # The list is only ever mutated in place so this sees the live one.
+        self._finalizer = weakref.finalize(
+            self, _close_connections, self._all_conns, self._conns_lock)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
         local = self._local
         conn = getattr(local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            # check_same_thread=False: close() runs on the caller's thread
+            # and must be able to close connections opened elsewhere.
+            conn = sqlite3.connect(
+                str(self.db_path), timeout=30.0, check_same_thread=False,
+            )
             conn.execute("PRAGMA busy_timeout=30000")
             local.conn = conn
+            with self._conns_lock:
+                # Drop entries of finished threads so the list stays small.
+                alive = []
+                for thread_ref, old in self._all_conns:
+                    thread = thread_ref()
+                    if thread is not None and thread.is_alive():
+                        alive.append((thread_ref, old))
+                        continue
+                    try:
+                        old.close()
+                    except sqlite3.Error:
+                        pass
+                alive.append((weakref.ref(threading.current_thread()), conn))
+                self._all_conns[:] = alive
         return conn
 
     def close(self) -> None:
         """Close all thread-local database connections."""
-        local = self._local
-        conn = getattr(local, "conn", None)
-        if conn is not None:
+        with self._conns_lock:
+            conns = [conn for _thread_ref, conn in self._all_conns]
+            self._all_conns.clear()
+            # A fresh thread-local makes every thread reconnect on next use
+            # instead of finding its closed connection.
+            self._local = threading.local()
+        for conn in conns:
             try:
                 conn.close()
-            except sqlite3.ProgrammingError:
+            except sqlite3.Error:
                 pass
-            local.conn = None
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -136,34 +180,52 @@ class TelemetryStore:
             )
             conn.commit()
 
+    # Every listing is newest first.  ``since`` (epoch seconds or an ISO
+    # time) keeps only events from that time on: what is new since the
+    # last cycle.
+
     def low_confidence_queries(self, threshold: float = 0.3,
-                                limit: int = 100) -> List[QueryEvent]:
+                                limit: int = 100,
+                                since: Any = None) -> List[QueryEvent]:
         """Return queries where confidence was below threshold."""
-        return self._query_by_confidence("<=", threshold, limit)
+        return self._query_by_confidence("<=", threshold, limit, since)
 
     def high_confidence_queries(self, threshold: float = 0.7,
-                                 limit: int = 100) -> List[QueryEvent]:
+                                 limit: int = 100,
+                                 since: Any = None) -> List[QueryEvent]:
         """Return queries where confidence was above threshold."""
-        return self._query_by_confidence(">=", threshold, limit)
+        return self._query_by_confidence(">=", threshold, limit, since)
 
-    def failed_queries(self, limit: int = 100) -> List[QueryEvent]:
+    def failed_queries(self, limit: int = 100,
+                       since: Any = None) -> List[QueryEvent]:
         """Return queries with negative feedback."""
         with self._connect() as conn:
             cur = conn.execute(
-                "SELECT * FROM query_events WHERE feedback='bad' "
-                "ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
+                # "bad: <note>" is how `jcoder agent feedback --bad --note`
+                # writes it; matching only the bare word lost every
+                # feedback that came with an explanation.
+                "SELECT * FROM query_events "
+                "WHERE (feedback='bad' OR feedback LIKE 'bad:%') "
+                "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+                (self._cutoff(since), limit),
             )
             return [self._row_to_event(r) for r in cur.fetchall()]
 
-    def recent(self, limit: int = 50) -> List[QueryEvent]:
+    def recent(self, limit: int = 50, since: Any = None) -> List[QueryEvent]:
         """Return most recent query events."""
         with self._connect() as conn:
             cur = conn.execute(
-                "SELECT * FROM query_events ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
+                "SELECT * FROM query_events WHERE timestamp >= ? "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (self._cutoff(since), limit),
             )
             return [self._row_to_event(r) for r in cur.fetchall()]
+
+    @staticmethod
+    def _cutoff(since: Any) -> float:
+        """``since`` as epoch seconds; 0 (everything) when not given."""
+        from core.recency import parse_timestamp
+        return parse_timestamp(since) or 0.0
 
     def stats(self) -> Dict[str, Any]:
         """Aggregate stats for monitoring."""
@@ -174,8 +236,10 @@ class TelemetryStore:
                     AVG(confidence) as avg_confidence,
                     AVG(retrieval_latency_ms) as avg_retrieval_ms,
                     AVG(generation_latency_ms) as avg_gen_ms,
-                    SUM(CASE WHEN feedback='good' THEN 1 ELSE 0 END) as good,
-                    SUM(CASE WHEN feedback='bad' THEN 1 ELSE 0 END) as bad
+                    SUM(CASE WHEN feedback='good' OR feedback LIKE 'good:%'
+                             THEN 1 ELSE 0 END) as good,
+                    SUM(CASE WHEN feedback='bad' OR feedback LIKE 'bad:%'
+                             THEN 1 ELSE 0 END) as bad
                 FROM query_events
             """)
             row = cur.fetchone()
@@ -191,14 +255,14 @@ class TelemetryStore:
         }
 
     def _query_by_confidence(self, op: str, threshold: float,
-                              limit: int) -> List[QueryEvent]:
+                              limit: int, since: Any = None) -> List[QueryEvent]:
         if op not in {"<=", ">="}:
             raise ValueError(f"Unsupported confidence operator: {op}")
         with self._connect() as conn:
             cur = conn.execute(
                 f"SELECT * FROM query_events WHERE confidence {op} ? "
-                "ORDER BY timestamp DESC LIMIT ?",
-                (threshold, limit),
+                "AND timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+                (threshold, self._cutoff(since), limit),
             )
             return [self._row_to_event(r) for r in cur.fetchall()]
 

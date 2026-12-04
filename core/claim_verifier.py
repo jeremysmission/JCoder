@@ -229,8 +229,9 @@ class ClaimVerifier:
         contradicting: List[Dict] = []
 
         for candidate in candidates:
-            abstract = candidate.get("abstract", candidate.get("snippet", ""))
-            title = candidate.get("title", "")
+            # "abstract" may be present but None; fall through to snippet.
+            abstract = str(candidate.get("abstract") or candidate.get("snippet") or "")
+            title = candidate.get("title") or ""
             prompt_text = (
                 "Does this source support or contradict the claim? "
                 "Reply SUPPORTS or CONTRADICTS or IRRELEVANT.\n\n"
@@ -277,8 +278,8 @@ class ClaimVerifier:
 
         for candidate in candidates:
             text = "{} {}".format(
-                candidate.get("title", ""),
-                candidate.get("abstract", candidate.get("snippet", "")),
+                candidate.get("title") or "",
+                candidate.get("abstract") or candidate.get("snippet") or "",
             )
             doc_tokens = set(re.findall(r"\w+", text.lower()))
             overlap = len(claim_tokens & doc_tokens) / len(claim_tokens)

@@ -58,3 +58,23 @@ def pack_token_budget_batches(
         batches.append((index, end))
         index = end
     return batches
+
+
+def embedding_prefixes(model_name: str) -> tuple:
+    """``(document_prefix, query_prefix)`` an embedding model was trained with.
+
+    Several retrieval embedders expect a short task prefix on every input
+    and lose accuracy without it.  A document index records the prefixes
+    it was embedded with, so queries are embedded to match; indexes built
+    before this existed carry none and keep working unchanged.
+    """
+    name = (model_name or "").lower()
+    if "nomic-embed" in name:
+        return "search_document: ", "search_query: "
+    if "e5" in name and "instruct" not in name:
+        return "passage: ", "query: "
+    if "bge" in name and "m3" not in name and "en-icl" not in name:
+        return "", "Represent this sentence for searching relevant passages: "
+    if "arctic-embed" in name:
+        return "", "Represent this sentence for searching relevant passages: "
+    return "", ""

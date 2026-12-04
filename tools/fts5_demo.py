@@ -1,4 +1,4 @@
-"""
+r"""
 FTS5 Index Builder Demo
 ------------------------
 Builds an FTS5 full-text search index from any source code repository.
@@ -17,17 +17,30 @@ import time
 from pathlib import Path
 
 if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace"
-    )
+    # reconfigure() keeps the existing stream object. Wrapping
+    # sys.stdout.buffer in a second TextIOWrapper closes that buffer as soon
+    # as one wrapper is garbage-collected, which killed stdout whenever two
+    # tools were imported into one process.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+# "python tools/fts5_demo.py" puts tools/ on sys.path, not the repo root, so
+# the import below failed silently and no source-code file was indexed.
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 # Import central extension registry from core
 try:
     from ingestion.chunker import LANGUAGE_MAP
     _HAS_LANGUAGE_MAP = True
-except ImportError:
+except ImportError as _exc:
     _HAS_LANGUAGE_MAP = False
     LANGUAGE_MAP = {}
+    print(f"[WARN] ingestion.chunker not importable ({_exc}); "
+          f"source-code files will be skipped", file=sys.stderr)
 
 # File types to index: base set + all code extensions from LANGUAGE_MAP
 _BASE_INDEX_EXTENSIONS = {
@@ -70,12 +83,18 @@ def crawl_and_chunk(source_dir, chunk_size=800, overlap=100):
             try:
                 if filepath.stat().st_size > MAX_FILE_SIZE:
                     continue
-            except OSError:
+            except OSError as exc:
+                print(f"[WARN] skipped {filepath}: cannot stat ({exc})"
+                      .encode("ascii", "replace").decode("ascii"),
+                      file=sys.stderr)
                 continue
 
             try:
                 text = filepath.read_text(encoding="utf-8", errors="replace")
-            except Exception:
+            except Exception as exc:
+                print(f"[WARN] skipped {filepath}: cannot read ({exc})"
+                      .encode("ascii", "replace").decode("ascii"),
+                      file=sys.stderr)
                 continue
 
             if len(text.strip()) < 20:

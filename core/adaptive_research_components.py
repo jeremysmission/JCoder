@@ -14,6 +14,7 @@ import time
 from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
 from core.adaptive_research_models import QueryPerformance, SynthesisResult
 
@@ -36,6 +37,10 @@ class QueryEvolver:
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
         self._term_stats: Dict[str, QueryPerformance] = {}
+        # How often each base phrase was used in a reported query.  The
+        # per-token _term_stats cannot answer this: its keys are single
+        # lowercase words, never a phrase like "self-improving RAG".
+        self._base_uses: Dict[str, int] = {}
         self._base_terms: List[str] = [
             "self-improving RAG",
             "retrieval augmented generation",
@@ -72,8 +77,7 @@ class QueryEvolver:
         # Add base terms that haven't been tried much
         for base in self._base_terms:
             if base.lower() not in topic.lower():
-                stats = self._term_stats.get(base)
-                if not stats or stats.times_used < 3:
+                if self._base_uses.get(base, 0) < 3:
                     queries.append(f"{topic} {base}")
 
         # LLM-generated reformulations
@@ -91,6 +95,11 @@ class QueryEvolver:
         best_title: str = "",
     ) -> None:
         """Report the result of using a query."""
+        query_lower = query.lower()
+        for base in self._base_terms:
+            if base.lower() in query_lower:
+                self._base_uses[base] = self._base_uses.get(base, 0) + 1
+
         terms = self._tokenize(query)
         for term in terms:
             if term not in self._term_stats:
@@ -141,11 +150,14 @@ class QueryEvolver:
             temperature=0.7,
             max_tokens=200,
         )
+        response = strip_reasoning(response)
         lines = [l.strip() for l in response.strip().split("\n") if l.strip()]
         # Clean up numbering
         cleaned = []
         for line in lines:
-            line = re.sub(r"^\d+[\.\)]\s*", "", line)
+            if line.startswith(("```", "<")):
+                continue  # code fence or stray markup, not a query
+            line = re.sub(r"^(?:\d+[\.\)]|[-*•])\s*", "", line)
             line = line.strip('"').strip("'")
             if len(line) > 5:
                 cleaned.append(line)
@@ -164,6 +176,7 @@ class QueryEvolver:
                 k: asdict(v) for k, v in self._term_stats.items()
             },
             "base_terms": self._base_terms,
+            "base_uses": dict(self._base_uses),
         }
 
     @classmethod
@@ -172,6 +185,8 @@ class QueryEvolver:
         for k, v in data.get("terms", {}).items():
             evolver._term_stats[k] = QueryPerformance(**v)
         evolver._base_terms = data.get("base_terms", evolver._base_terms)
+        # Absent in state files written before this counter existed.
+        evolver._base_uses = dict(data.get("base_uses") or {})
         return evolver
 
 
@@ -202,10 +217,10 @@ class CrossSynthesizer:
         Returns None if no interesting combination found.
         """
         prompt = (
-            f"Paper A: {paper_a.get('title', '')}\n"
-            f"Method A: {paper_a.get('abstract', '')[:500]}\n\n"
-            f"Paper B: {paper_b.get('title', '')}\n"
-            f"Method B: {paper_b.get('abstract', '')[:500]}\n\n"
+            f"Paper A: {paper_a.get('title') or ''}\n"
+            f"Method A: {str(paper_a.get('abstract') or '')[:500]}\n\n"
+            f"Paper B: {paper_b.get('title') or ''}\n"
+            f"Method B: {str(paper_b.get('abstract') or '')[:500]}\n\n"
             f"Question: What novel technique could be created by "
             f"combining the key ideas from Paper A and Paper B?\n\n"
             f"Answer in this exact format:\n"
@@ -232,17 +247,28 @@ class CrossSynthesizer:
             impl = ""
             conf = 0.5
 
-            for line in response.split("\n"):
-                line = line.strip()
+            in_impl = False
+            for line in strip_reasoning(response).split("\n"):
+                # "**COMBINATION:** x" -> "COMBINATION: x"
+                line = re.sub(
+                    r"^\*\*([A-Z]+)(?::\*\*|\*\*:)\s*", r"\1: ", line.strip())
                 if line.startswith("COMBINATION:"):
                     combo = line[12:].strip()
+                    in_impl = False
                 elif line.startswith("IMPLEMENTATION:"):
                     impl = line[15:].strip()
+                    in_impl = True
                 elif line.startswith("CONFIDENCE:"):
+                    in_impl = False
                     try:
-                        conf = float(re.findall(r"[\d.]+", line)[0])
+                        # \d*\.?\d+ so a sentence-ending dot ("0.8.") is
+                        # not swallowed into the number
+                        conf = float(re.findall(r"\d*\.?\d+", line)[0])
                     except (IndexError, ValueError):
                         conf = 0.5
+                elif in_impl and line:
+                    # the prompt asks for a 3-5 line implementation
+                    impl = f"{impl}\n{line}" if impl else line
 
             if combo and conf > 0.3:
                 result = SynthesisResult(

@@ -1,0 +1,67 @@
+# Model providers -- the ONE place that says which AI JCoder talks to.
+#
+# Swap the model by changing `active:` (or run `jcoder provider use NAME`).
+# Nothing else in the repo needs to change: the agent, the RAG runtime, the
+# cascade, the doctor check and the GUI all read the active provider.
+#
+#   active: auto      probe `auto_order` and use the first server that is up
+#   active: strata    Strata engine; address, API key and model are discovered
+#                     from the running Strata app (nothing hardcoded here)
+#   active: ollama    Ollama native API
+#   active: llamacpp  llama.cpp `llama-server`
+#   active: lmstudio  LM Studio local server
+#   active: vllm      vLLM
+#   active: legacy    ignore this file; use agent.yaml / models.yaml / ports.yaml
+#
+# One-off overrides without editing this file:
+#   jcoder agent run --provider strata "..."        (CLI flag)
+#   JCODER_PROVIDER=llamacpp                         (environment)
+#   JCODER_BASE_URL=http://127.0.0.1:9000/v1         (any OpenAI-compatible server)
+#   JCODER_MODEL=my-model  JCODER_API_KEY=...  JCODER_THINK=false
+#
+# `model: auto` asks the server what it is serving instead of naming a model,
+# so loading a different model needs no edit here.
+#
+# Secrets: never put a key in this file. Name the environment variable that
+# holds it with `api_key_env`. Strata's key is read from Strata's own config.
+
+active: auto
+
+# Probe order for `active: auto`. First server that answers with a chat model wins.
+# If none answers, commands that need a model stop and say so; there is no
+# silent fallback to the Ollama settings in agent.yaml.
+auto_order: [strata, llamacpp, lmstudio, vllm, ollama]
+
+# Built-in profiles (strata, ollama, llamacpp, lmstudio, vllm, openrouter,
+# openai, anthropic) already exist in core/providers.py. Entries below only
+# override their defaults or add new profiles.
+providers:
+
+  strata:
+    # kind/base_url/model/api key are auto-discovered. Thinking is off for
+    # agent work: tool-calling loops are faster and far cheaper without it.
+    # Set `think: true` (or JCODER_THINK=true) for hard reasoning tasks.
+    think: false
+
+  ollama:
+    base_url: "http://127.0.0.1:11434"
+    # The round-2 targeted QLoRA fine-tune (Qwen3.6-27B base, Q4_K_M).
+    # Re-import after an Ollama reinstall:
+    #   ollama create jcoder-qwen27b-r2 -f models/jcoder_qlora_round2_targeted/Modelfile
+    model: "jcoder-qwen27b-r2"
+    context_window: 32768
+    think: false
+
+  llamacpp:
+    base_url: "http://127.0.0.1:8080/v1"
+    model: auto
+
+  # Template for any other OpenAI-compatible server -- copy, rename, edit:
+  # my_server:
+  #   kind: openai                      # openai | ollama | anthropic
+  #   base_url: "http://127.0.0.1:9000/v1"
+  #   model: auto
+  #   api_key_env: "MY_SERVER_API_KEY"  # optional
+  #   context_window: 65536             # optional; trims agent history to fit
+  #   think: false                      # optional; omit to keep server default
+  #   extra_body: {}                    # optional; merged into every request

@@ -1,0 +1,240 @@
+[
+  {
+    "question_id": "debug_multi_001",
+    "category": "multi_file_debug",
+    "score": 0.9556,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8888888888888888,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.9556
+    },
+    "answer": "The bug is in `retriever.py` \u2014 the `sorted()` call sorts ascending by default, so `ranked[:top_k]` takes the **lowest** scores instead of the highest.\n\n**Fix:** Add `reverse=True`:\n\n```python\nranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)\n```\n\nCosine similarity ranges from -1 to 1, where **higher = more similar**. Without `reverse=True`, you get the bottom 3 scores (least similar documents).",
+    "elapsed_s": 11.796,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "debug_multi_002",
+    "category": "multi_file_debug",
+    "score": 0.9556,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.8888888888888888,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.9556
+    },
+    "answer": "The bug is the **mutable default argument** `seen_hashes=set()`.\n\nIn Python, default mutable arguments are created **once** at function definition time, not per call. So every call to `ingest()` shares the **same** `set`, accumulating hashes across all 5 documents. Overlapping chunks (due to the 200-char overlap in `chunk_text`) that happen to produce identical text across documents get deduplicated when they shouldn't be.\n\nBut more critically: even chunks *within* a single document can collide if repeated text patterns exist, and the persistent set means **any** hash collision across calls is permanent.\n\n**Fix:**\n\n```python\ndef ingest(text, seen_hashes=None):\n    if seen_hashes is None:\n        seen_hashes = set()\n    chunks = chunk_text(text)\n    unique = []\n    for c in chunks:\n        h = hashlib.sha256(c['text'].encode()).hexdigest()\n        if h not in seen_hashes:\n            seen_hashes.add(h)\n            unique.append(c)\n    return unique\n```\n\nThis is a classic Python gotcha \u2014 mutable default arguments (`list`, `dict`, `set`) persist across calls and should almost always use `None` + an inner initialization instead.",
+    "elapsed_s": 19.164,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "debug_multi_003",
+    "category": "multi_file_debug",
+    "score": 0.96,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.9,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.96
+    },
+    "answer": "## Root Cause\n\n**Prefix mismatch between indexing and querying.**\n\n`indexer.py` embeds documents as raw text, but `searcher.py` prepends `\"search_query: \"` to the query. Since `fake_embed` uses `hash(text)` as the random seed, different input strings produce **completely unrelated random vectors**. The cosine similarities end up near zero \u2014 well below the 0.7 threshold \u2014 so every result is filtered out.\n\nWith a real embedding model (like nomic-embed-text), the effect is subtler but still damaging: the model was trained expecting `\"search_document: \"` on docs and `\"search_query: \"` on queries. Omitting the document prefix puts doc vectors in the wrong region of the embedding space, reducing similarity scores enough to fall below threshold.\n\n## Fix\n\nAdd the document prefix during indexing:\n\n```python\n# indexer.py\ndef build_index(documents):\n    vectors = []\n    for doc in documents:\n        text = CONFIG['embedding_prefix_doc'] + doc  # \u2190 add prefix\n        vec = fake_embed(text)\n        vectors.append(vec)\n    return np.array(vectors), documents\n```\n\nThis ensures both sides use their respective prefixes as the embedding model expects, producing vectors in compatible regions of the embedding space.",
+    "elapsed_s": 12.169,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "debug_multi_004",
+    "category": "multi_file_debug",
+    "score": 0.8,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8
+    },
+    "answer": "## The Bug: Shared Mutable State (`self.current_doc`)\n\n`self.current_doc` is a **shared instance variable** written by all threads. Between setting it and reading it in the `append`, another thread can overwrite it \u2014 a classic **race condition**.\n\n```\nThread A: self.current_doc = \"doc_1.txt\"\nThread B: self.current_doc = \"doc_2.txt\"   # overwrites A's value\nThread A: self.results.append({'source': self.current_doc, ...})  # reads \"doc_2.txt\" \u2190 WRONG\n```\n\n`self.results.append()` is also unsafe \u2014 CPython's GIL makes individual appends atomic, but that's an implementation detail, not a guarantee.\n\n## The Fix\n\nPass `doc_path` as a **local variable**, not shared state:\n\n```python\nimport threading\nfrom concurrent.futures import ThreadPoolExecutor\n\nclass ChunkProcessor:\n    def __init__(self):\n        self._lock = threading.Lock()\n        self.results = []\n\n    def process_document(self, doc_path, text):\n        chunks = self._chunk(text)\n        local_results = []\n        for chunk in chunks:\n            enriched = self._enrich(chunk)\n            local_results.append({\n                'source': doc_path,      # local parameter, not shared state\n                'text': enriched\n            })\n        with self._lock:                 # protect the shared list\n            self.results.extend(local_results)\n\n    def _chunk(self, text):\n        return [text[i:i+500] for i in range(0, len(text), 400)]\n\n    def _enrich(self, chunk):\n        import time; time.sleep(0.01)\n        return chunk.upper()\n```\n\n**Two changes:**\n1. **Eliminated `self.current_doc`** \u2014 use the `doc_path` parameter directly (stack-local, thread-safe by nature).\n2. **Lock around `self.results`** \u2014 build results locally, then extend under a lock.\n\n**General rule:** if a method is called concurrently, it must not store per-call state on `self`. Use local variables or pass context through parameters.",
+    "elapsed_s": 14.832,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "debug_multi_005",
+    "category": "multi_file_debug",
+    "score": 0.8667,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6666666666666666,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8667
+    },
+    "answer": "**Two memory leaks:**\n\n1. **`self._cache`** \u2014 With 100K *unique* chunks, the cache stores 100K vectors (768 \u00d7 float32 = 3KB each) **plus** the full text strings as keys. That's ~300MB for vectors alone, plus all the string keys. The cache grows unboundedly and is never evicted.\n\n2. **`self.all_embeddings`** \u2014 This list accumulates every batch's numpy array. You're keeping *all* embeddings in memory twice: once in `_cache` and once in `all_embeddings`. Worse, `np.vstack` at the end allocates a *third* copy of the full dataset.\n\n**Fixes:**\n\n```python\nimport numpy as np\nfrom functools import lru_cache\n\nclass BatchEmbedder:\n    def __init__(self, batch_size=256):\n        self.batch_size = batch_size\n\n    def embed_batch(self, texts):\n        # No cache \u2014 if you need one, use an LRU cache with a bounded size\n        return np.array([self._fake_embed(t) for t in texts])\n\n    def process_corpus(self, chunks):\n        n = len(chunks)\n        dim = 768\n        # Pre-allocate the output array \u2014 single allocation, no copies\n        all_embeddings = np.empty((n, dim), dtype=np.float32)\n\n        for i in range(0, n, self.batch_size):\n            batch = chunks[i:i+self.batch_size]\n            texts = [c['text'] for c in batch]\n            vecs = self.embed_batch(texts)\n            all_embeddings[i:i+len(batch)] = vecs\n\n        return all_embeddings\n```\n\n**Key changes:**\n- **Drop the unbounded cache.** If dedup is needed, deduplicate chunks *before* embedding, or use an `lru_cache(maxsize=N)` with a reasonable bound.\n- **Pre-allocate a single numpy array** and write batches into slices. This eliminates the list of arrays, the duplicated storage, and the final `vstack` copy.",
+    "elapsed_s": 16.843,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "review_001",
+    "category": "code_review",
+    "score": 0.85,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.9,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.85
+    },
+    "answer": "# Code Review: Bugs, Security Vulnerabilities & Quality Issues\n\n## \ud83d\udd34 Critical Security\n\n1. **SQL Injection** (line 8): f-string interpolation directly into SQL. A `query` like `'; DROP TABLE entities;--` destroys data.\n   ```python\n   # Fix: parameterized query\n   sql = \"SELECT * FROM entities WHERE name LIKE ? OR description LIKE ?\"\n   param = f\"%{query}%\"\n   cursor.execute(sql, (param, param))\n   ```\n\n2. **Arbitrary Code Execution via `eval()`** (line 28): `eval(item['formula'])` runs arbitrary Python. An attacker-controlled formula can execute anything.\n   ```python\n   # Fix: use ast.literal_eval for data, or a safe math parser (e.g. simpleeval) for expressions\n   ```\n\n3. **Path Traversal** (line 14): `metadata['source']` could be `../../etc/passwd`, writing outside `output_dir`.\n   ```python\n   # Fix:\n   filename = os.path.basename(metadata.get('source', 'unknown')) + '.json'\n   path = os.path.join(output_dir, filename)\n   assert os.path.commonpath([output_dir, os.path.abspath(path)]) == os.path.abspath(output_dir)\n   ```\n\n## \ud83d\udfe0 Bugs\n\n4. **Database connection never closed** (line 6-10): `conn.close()` is never called. Leaks file handles; locks the DB in concurrent use. Use `with conn:` or a `finally` block.\n\n5. **Bare `except: pass`** (line 23-24): Silently swallows *all* exceptions including `KeyboardInterrupt`, `SystemExit`, and real bugs. You'll never know data is being lost.\n   ```python\n   except (ValueError, KeyError) as e:\n       logging.warning(\"Skipping item: %s\", e)\n   ```\n\n6. **`transform()` not defined before use**: `transform` is called in `process_batch` but defined after it. This works at runtime (both are module-level), but is fragile and confusing \u2014 reorder or make the dependency explicit.\n\n## \ud83d\udfe1 Quality / Performance\n\n7. **`SELECT *`**: Fetches all columns including potentially large blobs. Select only needed columns.\n\n8. **`fetchall()` on unbounded query**: Loads entire result set into memory. Use `fetchmany()` or `LIMIT` for large tables.\n\n9. **`json.dumps` on raw tuples**: Returns column values without names \u2014 the caller has no idea what index maps to what. Use `cursor.description` or `Row` factory.\n\n10. **Non-atomic file write** (line 15-16): A crash mid-write leaves a corrupt file. Write to a temp file then `os.replace()`.\n\n11. **No input validation**: `query` could be `None`; `metadata` could lack `'source'`; `output_dir` might not exist. None of these are checked.\n\n12. **No logging anywhere**: Combined with the bare `except: pass`, failures are completely invisible.\n\n---\n\n**Summary**: 3 critical security flaws (SQL injection, RCE, path traversal), 3 bugs (resource leak, silent exception swallowing, ordering), and several quality issues. The `eval()` and SQL injection are exploitable as-is.",
+    "elapsed_s": 28.061,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "review_002",
+    "category": "code_review",
+    "score": 0.95,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.9,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.95
+    },
+    "answer": "# Code Review: AsyncRetriever\n\n## Critical Issues\n\n### 1. **Resource Leak \u2014 Session never closed**\n`fetch_all` creates a session but never closes it. If an exception occurs (or even on success), `close()` is never called.\n\n### 2. **`return_exceptions=True` silently swallows failures**\nExceptions are captured into `self.results` (the return of `gather`), but you discard that return value entirely. Failed fetches are silently ignored, and you never know which endpoints failed.\n\n### 3. **`self.results` is shared mutable state**\n`list.extend()` is not atomic. With concurrent tasks appending, you risk interleaved/corrupted results. Also, `self.results` accumulates across calls \u2014 calling `fetch_all` twice doubles up results.\n\n### 4. **Query not URL-encoded**\n`query` is interpolated raw into the URL. A query like `\"foo bar&x=1\"` breaks the URL or enables injection.\n\n### 5. **No error handling in `_fetch`**\nHTTP errors (4xx/5xx), missing `'hits'` key, non-JSON responses \u2014 all unhandled and will raise through `gather` (then get silently swallowed per issue #2).\n\n### 6. **Session created outside `async with`**\n`aiohttp.ClientSession()` should be used as an async context manager, and should not be reused across `asyncio.run()` calls (it's bound to an event loop).\n\n---\n\n## Fixed Version\n\n```python\nimport asyncio\nfrom urllib.parse import quote_plus\nimport aiohttp\n\n\nclass AsyncRetriever:\n    def __init__(self, endpoints: list[str], timeout: float = 10.0):\n        self.endpoints = endpoints\n        self.timeout = aiohttp.ClientTimeout(total=timeout)\n\n    async def fetch_all(self, query: str) -> list[dict]:\n        results = []  # local, not shared across calls\n        encoded_query = quote_plus(query)\n\n        async with aiohttp.ClientSession(timeout=self.timeout) as session:\n            tasks = [\n                self._fetch(session, ep, encoded_query)\n                for ep in self.endpoints\n            ]\n            responses = await asyncio.gather(*tasks, return_exceptions=True)\n\n        for ep, resp in zip(self.endpoints, responses):\n            if isinstance(resp, Exception):\n                print(f\"Failed to fetch from {ep}: {resp}\")\n            else:\n                results.extend(resp)\n\n        return results\n\n    async def _fetch(self, session: aiohttp.ClientSession, endpoint: str, query: str) -> list[dict]:\n        async with session.get(f'{endpoint}/search?q={query}') as resp:\n            resp.raise_for_status()  # turn 4xx/5xx into exceptions\n            data = await resp.json()\n            return data.get('hits', [])  # return, don't mutate shared state\n\n\nasync def main():\n    retriever = AsyncRetriever(['http://a:8080', 'http://b:8080', 'http://c:8080'])\n    results = await retriever.fetch_all('test query')\n    print(f'Found {len(results)} results')\n\nasyncio.run(main())\n```\n\n**Key changes:**\n- **Session in `async with`** \u2014 guaranteed cleanup, no leak\n- **Results are local** and returned from `_fetch` \u2014 no shared mutation\n- **`gather` results inspected** \u2014 exceptions logged, not swallowed\n- **`quote_plus`** \u2014 safe URL encoding\n- **`raise_for_status()`** \u2014 HTTP errors become explicit exceptions\n- **Timeout** \u2014 prevents hanging on unresponsive endpoints\n- **`.get('hits', [])`** \u2014 handles missing key gracefully",
+    "elapsed_s": 23.021,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "ambig_001",
+    "category": "ambiguous_requirements",
+    "score": 0.1,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.1
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 300.811,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "ambig_002",
+    "category": "ambiguous_requirements",
+    "score": 0.41,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.7,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.41
+    },
+    "answer": "All 8 tests pass. Here's a summary of the changes:\n\n## What changed\n\n### Problem\n`DocumentChunker` used fixed 1200-char windows that cut through table rows mid-line, destroying row integrity and losing header context in subsequent chunks.\n\n### Solution (`ingestion/chunker.py`)\n\nThree new methods on `DocumentChunker`:\n\n1. **`_is_table_row(line)`** \u2014 detects TSV (tabs) or CSV (2+ commas) rows\n2. **`_detect_table_blocks(text)`** \u2014 identifies contiguous runs of 3+ table rows as table regions\n3. **`_chunk_table(rows_text, ...)`** \u2014 chunks tables row-aware:\n   - First row is treated as the **header** and **prepended to every chunk** (`[TABLE]` tag)\n   - Rows are packed whole until `chunk_size` is reached \u2014 never split mid-row\n   - Row-based overlap (capped at 3 rows) replaces character overlap\n\nThe original `chunk_text` method now:\n1. Scans for table blocks first\n2. Routes table regions to `_chunk_table`\n3. Routes prose regions to the original algorithm (extracted to `_chunk_prose`)\n4. Tags chunks with `hybridrag_table` vs `hybridrag_document` strategy\n\n### Key design decisions\n- **Header repetition** \u2014 every table chunk carries the header row so retrieval always has column schema\n- **Row-level granularity** \u2014 a single oversized row can exceed `chunk_size` (accepted trade-off vs. splitting it)\n- **Backward compatible** \u2014 pure-prose documents follow the exact same path as before\n- **No new dependencies**\n\n### Tests (`tests/test_chunk_tables.py`) \u2014 8 tests covering:\n- Table detection (TSV, CSV, no false positives on prose)\n- Row integrity, header repetition, strategy tagging\n- Mixed prose+table documents",
+    "elapsed_s": 114.393,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "arch_001",
+    "category": "architecture_decision",
+    "score": 0.9,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.9
+    },
+    "answer": "## Recommended Approach: Layered \u2014 Cache First, Then Dual-GPU with Dynamic Batching\n\n### Why not just one option?\n\n| Option | Latency reduction | Cost | Effort |\n|--------|------------------|------|--------|\n| **(d) Cache** | 90%+ of requests \u2192 <5ms | Zero (RAM) | Low |\n| **(a) Replicate to GPU 2** | ~2x throughput for misses | Already owned | Medium |\n| **(b) Batch across GPUs** | Amortizes overhead | Same | Medium |\n| **(c) CPU + ONNX** | **Worse** \u2014 CPU can't match GPU throughput at 50 users | \u2014 | \u2014 |\n\n**Cache alone solves most of the problem.** In a RAG system, document chunk embeddings are static (precomputed at ingestion). Query embeddings repeat heavily \u2014 studies show 30-60% of queries in production systems are duplicates or near-duplicates. That drops your GPU load from 95% to ~30-40%, eliminating the queueing that causes the 200ms\u21923s spike.\n\nThe second GPU handles the remaining cache misses with dynamic batching for maximum throughput.\n\n### Performance Math\n\n```\nCurrent state:\n  - GPU throughput: ~500 embeddings/sec (nomic-embed-text, batch=32)\n  - 50 users \u00d7 ~2 queries/sec = 100 embedding requests/sec\n  - At 95% utilization, queueing theory (M/M/1): latency = 1/(\u03bc-\u03bb) \u2192 explodes as utilization \u2192 1\n  - That's your 200ms \u2192 3s spike\n\nWith cache (assume 70% hit rate, conservative):\n  - Cache hits: 70 req/s \u2192 <5ms each (dict lookup + LRU)\n  - Cache misses: 30 req/s \u2192 GPU utilization drops to ~30%\n  - M/M/1 at 30% util: avg latency \u2248 1.4\u00d7 service time \u2248 280ms\n  - P99 well under 500ms\n\nWith cache + dual-GPU batching for misses:\n  - 30 req/s spread across 2 GPUs = 15 req/s each (~15% util)\n  - Batching amortizes per-request overhead \u2192 ~150ms P99\n```\n\n### Implementation\n\n```python\n\"\"\"\nembedding_service.py \u2014 Cached, dual-GPU embedding service with dynamic batching.\n\"\"\"\n\nimport asyncio\nimport hashlib\nimport logging\nimport time\nfrom collections import OrderedDict\nfrom dataclasses import dataclass, field\nfrom typing import Optional\n\nimport numpy as np\nimport torch\nfrom sentence_transformers import SentenceTransformer\n\nlogger = logging.getLogger(__name__)\n\n\n# ---------------------------------------------------------------------------\n# 1. LRU Embedding Cache\n# ---------------------------------------------------------------------------\n\nclass EmbeddingCache:\n    \"\"\"Thread-safe LRU cache for embedding vectors.\"\"\"\n\n    def __init__(self, max_size: int = 100_000):\n        self._cache: OrderedDict[str, np.ndarray] = OrderedDict()\n        self._max_size = max_size\n        self._lock = asyncio.Lock()\n        self.hits = 0\n        self.misses = 0\n\n    @staticmethod\n    def _key(text: str) -> str:\n        return hashlib.sha256(text.encode(\"utf-8\")).hexdigest()\n\n    async def get(self, text: str) -> Optional[np.ndarray]:\n        key = self._key(text)\n        async with self._lock:\n            if key in self._cache:\n                self._cache.move_to_end(key)\n                self.hits += 1\n                return self._cache[key]\n            self.misses += 1\n            return None\n\n    async def put(self, text: str, embedding: np.ndarray) -> None:\n        key = self._key(text)\n        async with self._lock:\n            if key in self._cache:\n                self._cache.move_to_end(key)\n            else:\n                if len(self._cache) >= self._max_size:\n                    self._cache.popitem(last=False)\n                self._cache[key] = embedding\n\n    async def get_many(self, texts: list[str]) -> tuple[dict[int, np.ndarray], list[tuple[int, str]]]:\n        \"\"\"Return (hits_by_index, [(index, text), ...] of misses).\"\"\"\n        hits: dict[int, np.ndarray] = {}\n        misses: list[tuple[int, str]] = []\n        for i, t in enumerate(texts):\n            vec = await self.get(t)\n            if vec is not None:\n                hits[i] = vec\n            else:\n                misses.append((i, t))\n        return hits, misses\n\n    @property\n    def hit_rate(self) -> float:\n        total = self.hits + self.misses\n        return self.hits / total if total else 0.0\n\n\n# ---------------------------------------------------------------------------\n# 2. Dynamic Request Batcher\n# ---------------------------------------------------------------------------\n\n@dataclass\nclass _PendingRequest:\n    text: str\n    future: asyncio.Future = field(default_factory=lambda: asyncio.get_event_loop().create_future())\n\n\nclass DynamicBatcher:\n    \"\"\"Collects requests over a short window, then dispatches as a batch.\"\"\"\n\n    def __init__(self, process_fn, max_batch: int = 64, max_wait_ms: float = 10):\n        self._process_fn = process_fn\n        self._max_batch = max_batch\n        self._max_wait = max_wait_ms / 1000.0\n        self._queue: asyncio.Queue[_PendingRequest] = asyncio.Queue()\n        self._task: Optional[asyncio.Task] = None\n\n    def start(self):\n        self._task = asyncio.create_task(self._loop())\n\n    async def submit(self, text: str) -> np.ndarray:\n        req = _PendingRequest(text=text)\n        await self._queue.put(req)\n        return await req.future\n\n    async def _loop(self):\n        while True:\n            batch: list[_PendingRequest] = []\n            # Wait for at least one request\n            batch.append(await self._queue.get())\n            # Collect more up to max_batch or max_wait\n            deadline = time.monotonic() + self._max_wait\n            while len(batch) < self._max_batch:\n                remaining = deadline - time.monotonic()\n                if remaining <= 0:\n                    break\n                try:\n                    req = await asyncio.wait_for(self._queue.get(), timeout=remaining)\n                    batch.append(req)\n                except asyncio.TimeoutError:\n                    break\n\n            texts = [r.text for r in batch]\n            try:\n                embeddings = await self._process_fn(texts)\n                for req, emb in zip(batch, embeddings):\n                    req.future.set_result(emb)\n            except Exception as exc:\n                for req in batch:\n                    if not req.future.done():\n                        req.future.set_exception(exc)\n\n\n# ---------------------------------------------------------------------------\n# 3. Dual-GPU Model Pool\n# ---------------------------------------------------------------------------\n\nclass GPUModelPool:\n    \"\"\"Round-robin pool of models across available GPUs.\"\"\"\n\n    def __init__(self, model_name: str, gpu_ids: list[int]):\n        self._models: list[SentenceTransformer] = []\n        self._semaphores: list[asyncio.Semaphore] = []\n        self._next = 0\n\n        for gid in gpu_ids:\n            device = f\"cuda:{gid}\"\n            logger.info(\"Loading %s on %s\", model_name, device)\n            model = SentenceTransformer(model_name, device=device)\n            model.max_seq_length = 512\n            self._models.append(model)\n            # One concurrent batch per GPU\n            self._semaphores.append(asyncio.Semaphore(1))\n\n    async def encode(self, texts: list[str]) -> list[np.ndarray]:\n        # Pick the next GPU (round-robin)\n        idx = self._next % len(self._models)\n        self._next += 1\n\n        sem = self._semaphores[idx]\n        model = self._models[idx]\n\n        async with sem:\n            loop = asyncio.get_event_loop()\n            embeddings = await loop.run_in_executor(\n                None,\n                lambda: model.encode(\n                    texts,\n                    batch_size=len(texts),\n                    normalize_embeddings=True,\n                    show_progress_bar=False,\n                ),\n            )\n        return [embeddings[i] for i in range(len(texts))]\n\n\n# ---------------------------------------------------------------------------\n# 4. Main Embedding Service \u2014 ties it all together\n# ---------------------------------------------------------------------------\n\nclass EmbeddingService:\n    \"\"\"\n    Usage:\n        service = EmbeddingService(gpu_ids=[0, 1])\n        await service.start()\n        vectors = await service.embed([\"how to reset password\", \"billing FAQ\"])\n    \"\"\"\n\n    def __init__(\n        self,\n        model_name: str = \"nomic-ai/nomic-embed-text-v1.5\",\n        gpu_ids: list[int] | None = None,\n        cache_size: int = 100_000,\n        max_batch: int = 64,\n        max_wait_ms: float = 10,\n    ):\n        if gpu_ids is None:\n            gpu_ids = list(range(torch.cuda.device_count()))\n\n        self.cache = EmbeddingCache(max_size=cache_size)\n        self._pool = GPUModelPool(model_name, gpu_ids)\n        self._batcher = DynamicBatcher(\n            process_fn=self._encode_and_cache,\n            max_batch=max_batch,\n            max_wait_ms=max_wait_ms,\n        )\n\n    async def start(self):\n        self._batcher.start()\n\n    async def embed(self, texts: list[str]) -> list[np.ndarray]:\n        \"\"\"Main entry point. Checks cache, batches misses to GPU.\"\"\"\n        hits, misses = await self.cache.get_many(texts)\n\n        # Send misses through the batcher\n        miss_futures = []\n        for idx, text in misses:\n            fut = asyncio.ensure_future(self._batcher.submit(text))\n            miss_futures.append((idx, fut))\n\n        results: dict[int, np.ndarray] = dict(hits)\n        for idx, fut in miss_futures:\n            results[idx] = await fut\n\n        return [results[i] for i in range(len(texts))]\n\n    async def _encode_and_cache(self, texts: list[str]) -> list[np.ndarray]:\n        embeddings = await self._pool.encode(texts)\n        for text, emb in zip(texts, embeddings):\n            await self.cache.put(text, emb)\n        return embeddings\n\n    def stats(self) -> dict:\n        return {\n            \"cache_hit_rate\": f\"{self.cache.hit_rate:.1%}\",\n            \"cache_hits\": self.cache.hits,\n            \"cache_misses\": self.cache.misses,\n        }\n```\n\n### FastAPI integration (drop-in)\n\n```python\nfrom fastapi import FastAPI\nfrom pydantic import BaseModel\n\napp = FastAPI()\nservice = EmbeddingService(gpu_ids=[0, 1], cache_size=100_000)\n\n@app.on_event(\"startup\")\nasync def startup():\n    await service.start()\n\nclass EmbedRequest(BaseModel):\n    texts: list[str]\n\n@app.post(\"/embed\")\nasync def embed(req: EmbedRequest):\n    vectors = await service.embed(req.texts)\n    return {\"embeddings\": [v.tolist() for v in vectors]}\n\n@app.get(\"/stats\")\nasync def stats():\n    return service.stats()\n```\n\n### Why NOT the other options alone?\n\n- **(c) CPU + ONNX**: nomic-embed-text on CPU (even ONNX-optimized) tops out at ~50-80 embeddings/sec. You need ~100/sec throughput. You'd need multiple CPU workers and still get worse latency than a single GPU. Moving *backward* in throughput.\n- **(a) Replicate only**: Cuts utilization to ~47% each \u2014 fixes the spike but wastes opportunity. Without caching, you'll hit the same wall at 100 users.\n- **(b) Batch only**: Helps throughput but doesn't reduce total GPU work. Single GPU still saturated.\n\nThe cache is the multiplier that makes everything else work. The dual-GPU + batching handles the residual load with headroom to grow to 150+ users.",
+    "elapsed_s": 63.293,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "arch_002",
+    "category": "architecture_decision",
+    "score": 0.0,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 0.0,
+      "has_imports": 0.0,
+      "is_runnable": 0.0,
+      "cites_source": 0.0,
+      "weighted_total": 0.0
+    },
+    "answer": "[ERROR: timed out]",
+    "elapsed_s": 300.795,
+    "tokens_used": 0,
+    "passed": false
+  },
+  {
+    "question_id": "reason_001",
+    "category": "multi_step_reasoning",
+    "score": 0.7,
+    "subscores": {
+      "has_code": 0.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.7
+    },
+    "answer": "## Debugging the Cross-Site Contamination\n\nSince BM25 (keyword) results are correct but final results are wrong, the contamination enters **after BM25 but before or during fusion**. Here's the logical deduction:\n\n### Root Cause: The Embedding Search (Stage 1)\n\n**The embedding model is returning Site Beta documents.** This is expected behavior, not a bug in the embedding model itself \u2014 it's a well-known limitation of semantic search:\n\n- \"Part failures at Site Alpha\" and \"Part failures at Site Beta\" are **semantically near-identical**. The embedding vectors will be very close because the *meaning* is the same \u2014 only a proper noun differs.\n- `nomic-embed-text` (and most embedding models) encode meaning, not exact lexical identity. Site names are low-signal tokens in the embedding space.\n\n### Why It Survives Fusion and Reranking\n\n1. **RRF fusion** \u2014 RRF merges ranked lists by reciprocal rank. If the embedding search ranks Site Beta docs highly, RRF pulls them into the fused results even though BM25 excluded them. RRF is a union, not an intersection.\n\n2. **FlashRank reranking** \u2014 Cross-encoder rerankers suffer the **same semantic similarity problem** as embeddings. A reranker scores \"part failures at Site Beta\" as highly relevant to the query \"part failures at Site Alpha\" because the passages are topically identical. Reranking won't filter them out.\n\n### The Fix (Options)\n\n| Approach | How |\n|---|---|\n| **Metadata filtering (best)** | Filter by `site=Alpha` **before** embedding search, so Site Beta docs never enter the pipeline |\n| **Keyword boost in RRF** | Increase BM25 weight in the RRF formula (e.g., from equal weighting to 2:1 BM25:embedding) |\n| **Hybrid pre-filter** | Intersect embedding results with BM25 results instead of union, so only docs found by *both* survive |\n| **Post-fusion keyword gate** | After RRF, discard results that don't contain the query's named entities |\n\n**Metadata filtering is the correct architectural fix.** The others are mitigations. Semantic search should never be the sole discriminator when the query hinges on a proper noun \u2014 that's fundamentally a keyword-matching problem.",
+    "elapsed_s": 20.254,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "reason_002",
+    "category": "multi_step_reasoning",
+    "score": 0.88,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.7,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.88
+    },
+    "answer": "## Diagnosis: Your Fusion is Overfitting to Question Distribution\n\n### What's happening\n\nThe fusion mechanism learned **implicit correlations specific to your original eval set's question style**, not general retrieval quality. Here's the breakdown:\n\n| System | Original Eval | New Eval | Delta |\n|--------|--------------|----------|-------|\n| Semantic | 78% | 76% | -2% (robust) |\n| BM25 | 72% | 45% | -27% (fragile) |\n| Fusion | 85% | 65% | -20% (overfit) |\n\n**Key observation:** Semantic search is nearly invariant to question style (76% vs 78%). BM25 collapses. Fusion drops *below* semantic alone on the new set. This means fusion is actively *hurting* by blending in bad BM25 signals.\n\n### Root Cause\n\nYour fusion weights (or rank combination strategy) were tuned\u2014explicitly or implicitly\u2014on question patterns where BM25 happened to complement semantic search. On the new eval set:\n\n1. **BM25 collapses (72% \u2192 45%)** \u2014 the new questions likely use different vocabulary, paraphrasing, or more abstract/conceptual phrasing that lacks exact lexical overlap with your corpus.\n2. **Fusion trusts BM25 too much** \u2014 it boosts or re-ranks results using BM25 scores that are now noise, pulling correct semantic hits *down* in the final ranking.\n\nThis is the classic **complementarity assumption failure**: fusion only helps when both retrievers contribute signal. When one contributes noise, fusion performs worse than the better retriever alone.\n\n### Specific Hypothesis\n\n> **H\u2080:** The fusion weighting (e.g., RRF k-parameter, linear interpolation alpha, or learned weights) over-allocates influence to BM25, and the new eval set contains proportionally more paraphrased/abstractive questions where BM25 provides anti-signal.\n\n### How to Test It\n\n**Step 1: Categorize question types across both eval sets.**\n\n```python\n# Classify questions by lexical overlap with ground-truth passages\nfrom rank_bm25 import BM25Okapi\n\ndef lexical_overlap_ratio(question_tokens, passage_tokens):\n    return len(set(question_tokens) & set(passage_tokens)) / len(set(question_tokens))\n\n# Bucket questions into \"high overlap\" vs \"low overlap\"\nfor q in eval_questions:\n    ratio = lexical_overlap_ratio(tokenize(q.text), tokenize(q.gold_passage))\n    q.overlap_bucket = \"high\" if ratio > 0.4 else \"low\"\n```\n\nPrediction: Original eval is skewed \"high overlap\"; new eval is skewed \"low overlap.\"\n\n**Step 2: Measure fusion accuracy stratified by bucket.**\n\n```python\n# If hypothesis is correct, you'll see:\n# high_overlap: fusion >> semantic (BM25 helps)\n# low_overlap:  fusion << semantic (BM25 hurts)\nfor bucket in [\"high\", \"low\"]:\n    subset = [q for q in all_questions if q.overlap_bucket == bucket]\n    print(f\"{bucket}: semantic={eval(semantic, subset)}, fusion={eval(fusion, subset)}\")\n```\n\n**Step 3: Make fusion adaptive.**\n\n```python\n# Query-adaptive fusion: estimate BM25 confidence per query\ndef adaptive_fusion(query, semantic_results, bm25_results, k=60):\n    bm25_score_spread = max(bm25_scores) - bm25_scores[k] if len(bm25_scores) > k else 0\n    \n    # If BM25 scores are flat (low confidence), downweight it\n    alpha = min(0.5, bm25_score_spread / threshold)  # 0 = semantic only\n    \n    return alpha * rrf(bm25_results) + (1 - alpha) * rrf(semantic_results)\n```\n\n### The Fix Priority\n\n1. **Immediate**: Add a BM25 confidence gate \u2014 if top BM25 scores are clustered (low discrimination), fall back to semantic-only.\n2. **Short-term**: Replace static fusion weights with query-type-adaptive weighting.\n3. **Long-term**: Ensure your eval set covers diverse question styles (lexical, paraphrased, abstractive, multi-hop) so tuning generalizes.\n\nThe broader lesson: **fusion is not free**. It's a model with implicit parameters, and it overfits just like any other model when your eval set lacks diversity.",
+    "elapsed_s": 30.975,
+    "tokens_used": 0,
+    "passed": true
+  },
+  {
+    "question_id": "reason_003",
+    "category": "multi_step_reasoning",
+    "score": 0.78,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.7,
+      "has_imports": 1.0,
+      "is_runnable": 0.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.78
+    },
+    "answer": "# Diagnosis: Overfitting + Eval Contamination + Calibration Collapse\n\n## What Went Wrong\n\n**Your eval scores went up but real-world quality went down.** This is a textbook case of several compounding issues:\n\n### 1. Eval Set Contamination\nYour eval set is \"training-adjacent\" \u2014 meaning the fine-tuning data and eval data likely share similar distributions, topics, or even near-duplicate questions. The 85%\u219292% improvement is measuring **memorization**, not generalization.\n\n**Test:** Hold out a completely separate eval set drawn from real user queries (not from the same source as training data). You'll likely see the fine-tuned model score *lower* than baseline on this set.\n\n### 2. Confidence Calibration Collapse\nThis is the core user-facing symptom. QLoRA fine-tuning on a narrow dataset teaches the model to:\n- **Drop hedging language** (\"I think\", \"it's possible that\", \"one approach is...\")\n- **Always commit to a single answer** with high confidence\n- **Suppress uncertainty signals** the base model had learned during RLHF\n\nThe base Qwen model was calibrated via extensive RLHF/DPO to say \"I'm not sure\" when appropriate. Your fine-tune overwrote that calibration in ~the regions of weight space LoRA touched.\n\n```\nBefore: \"There are a few possible causes. It might be X, or possibly Y...\"  \u2190 correct 85% of the time\nAfter:  \"The cause is X.\"  \u2190 correct 70% of the time, but SOUNDS authoritative\n```\n\n### 3. Distribution Shift\nTraining data \u2260 production queries. Fine-tuning data is typically:\n- Cleaner, more well-formed questions\n- Narrower topic distribution\n- Questions with clear \"right answers\"\n\nReal users ask ambiguous, multi-part, context-dependent questions where hedging is the *correct* behavior.\n\n### 4. Catastrophic Forgetting (Partial)\nEven with LoRA (rank << full params), you've likely degraded the model's general reasoning on out-of-distribution queries. The model \"forgot\" some of its general capability in exchange for narrow improvements.\n\n---\n\n## The Fix\n\n### Immediate: Roll back to base model in production.\n\n### Then, fix the pipeline:\n\n**1. Build a proper eval set**\n```python\n# Separate eval into 3 tiers\neval_sets = {\n    \"in_domain\":    load(\"eval/in_domain.jsonl\"),      # Similar to training\n    \"held_out\":     load(\"eval/held_out.jsonl\"),        # Same topics, unseen questions\n    \"production\":   load(\"eval/real_user_queries.jsonl\") # Sampled from actual usage\n}\n\n# You MUST improve on ALL THREE to ship\nfor name, dataset in eval_sets.items():\n    score = evaluate(model, dataset)\n    print(f\"{name}: {score}\")\n```\n\n**2. Fix calibration with DPO/preference tuning**\n\nInstead of SFT alone, add a preference stage that rewards appropriate hedging:\n\n```python\n# Preference pair example:\npreferred = \"This is likely caused by X, though Y is also possible if...\"\nrejected  = \"The cause is definitely X.\"  # when ground truth is ambiguous\n\n# DPO training after your SFT stage\ndpo_trainer = DPOTrainer(\n    model=sft_model,\n    beta=0.1,  # KL penalty \u2014 keeps model close to base\n    train_dataset=preference_pairs,\n)\n```\n\n**3. Increase LoRA regularization / reduce rank**\n\n```yaml\n# Your current config (likely)\nlora_r: 64\nlora_alpha: 128\nepochs: 3\n\n# Fixed \u2014 less capacity = less overfitting\nlora_r: 16\nlora_alpha: 32\nepochs: 1          # Often 1 epoch is enough for QLoRA\nmax_steps: 500     # Hard cap\n```\n\n**4. Add a KL penalty to stay close to the base model**\n\n```python\nfrom trl import SFTTrainer, SFTConfig\n\n# This penalizes divergence from base model behavior\ntraining_args = SFTConfig(\n    ...,\n    kl_penalty=\"kl\",       # or use a reference model\n    kl_coef=0.05,          # tune this \u2014 higher = more conservative\n)\n```\n\n**5. Filter training data aggressively**\n\n```python\n# Remove any training examples that are too similar to eval\nfrom datasketch import MinHash, MinHashLSH\n\nlsh = MinHashLSH(threshold=0.6, num_perm=128)\n# Index eval set, then reject any training example that matches\n```\n\n---\n\n## TL;DR\n\n| Problem | Evidence | Fix |\n|---|---|---|\n| Eval contamination | 85\u219292% on \"training-adjacent\" set | Separate, production-sampled eval |\n| Calibration collapse | Specific but wrong answers | DPO with hedging preferences + KL penalty |\n| Overfitting | High train-eval, low production quality | Lower LoRA rank, 1 epoch, early stopping |\n| Distribution shift | Works on eval, fails on real queries | Evaluate on real user query sample |\n\nThe fundamental lesson: **eval score improvements are meaningless if your eval doesn't represent production.** Always measure on real user queries before shipping.",
+    "elapsed_s": 41.108,
+    "tokens_used": 0,
+    "passed": true
+  }
+]

@@ -1,0 +1,138 @@
+[
+  {
+    "target": {
+      "repo_name": "HybridRAG_V2_Dev3",
+      "repo_root": "C:\\HybridRAG_V2_Dev3",
+      "rel_path": "src\\query\\po_aggregation_executor.py",
+      "path": "C:\\HybridRAG_V2_Dev3\\src\\query\\po_aggregation_executor.py"
+    },
+    "context": {
+      "mode": "full",
+      "truncated": false,
+      "comments_count": 0,
+      "outline": "classes=3 functions=44 comments=0 chars=56782\nClasses:\n  - AliasTables: lines 134-179\n  - AggregationResult: lines 182-195\n  - AggregationExecutor: lines 197-743\nHighest-complexity functions:\n  - execute_po: lines 272-352, complexity_score=545\n  - execute_cost_failure: lines 541-621, complexity_score=409\n  - execute: lines 217-270, complexity_score=286\n  - _render_po_spend: lines 464-497, complexity_score=202\n  - _resolve_po_site_token: lines 641-668, complexity_score=172\n  - _render_top_n: lines 363-381, complexity_score=123\n  - _render_po_lead_time: lines 511-528, complexity_score=106\n  - _validate_po_filters: lines 670-686, complexity_score=105\n  - _resolve_po_system_token: lines 623-639, complexity_score=105\n  - parse_year_range: lines 103-131, complexity_score=101\n  - parse_po_metric: lines 43-63, complexity_score=101\n  - _render_po_top_volume: lines 445-462, complexity_score=98\n  - _render_po_top_ordered: lines 426-443, complexity_score=98\n  - _render_po_top_cost: lines 407-424, complexity_score=98\n  - _detect_unresolved_site_reference: lines 763-784, complexity_score=94\n  - _render_per_year: lines 383-401, complexity_score=83\n  - parse_query_part_number: lines 65-80, complexity_score=80\n  - _validate_po_year_range: lines 688-698, complexity_score=75\n  - load: lines 140-157, complexity_score=74\n  - _render_po_replacement_cost: lines 499-509, complexity_score=59\n  - _detect_unresolved_system_reference: lines 747-761, complexity_score=55\n  - _po_year_bounds: lines 700-710, complexity_score=51\n  - _collect_evidence_per_year: lines 354-361, complexity_score=48\n  - build_default_executor: lines 796-814, complexity_score=43\n  - try_execute: lines 205-215, complexity_score=43\n  - _detect_hostile_query_text: lines 786-794, complexity_score=41\n  - parse_query_part_prefix: lines 82-90, complexity_score=41\n  - _po_part_exists: lines 712-719, complexity_score=40\n  - resolve_site: lines 170-179, complexity_score=34\n  - resolve_system: lines 162-168, complexity_score=31"
+    },
+    "first": {
+      "stats": {
+        "elapsed_s": 316.641,
+        "prompt_tokens": 15445,
+        "eval_tokens": 8192,
+        "total_duration_ns": 314325923000,
+        "eval_duration_ns": 283549312100
+      },
+      "grade": {
+        "has_patch_section": true,
+        "has_tests_section": false,
+        "mentions_behavior_preservation": true,
+        "mentions_risk": false,
+        "has_unified_diff_markers": true,
+        "commentary_update_detected": false,
+        "context_mode": "full",
+        "source_comments_count": 0,
+        "contains_think_tag": false
+      },
+      "answer": "VERDICT:\nExtract the repetitive ranked-metric dispatch in `execute_po` into `_build_po_ranked_result`. Four metric branches (`top_ordered`, `top_volume`, `longest_lead_time`, `top_cost`) share identical evidence collection, empty-result handling, rendering, and `AggregationResult` construction. The helper preserves every error string, filter value, evidence limit, and return shape while removing ~30 lines of copy-paste boilerplate.\n\nPATCH:\n```diff\n--- a/src/query/po_aggregation_executor.py\n+++ b/src/query/po_aggregation_executor.py\n@@ -138,6 +138,30 @@ class AggregationExecutor:\n             return self.execute_po(query)\n         return None\n\n+    def _build_po_ranked_result(self, query: str, parsed: dict[str, Any], coverage: dict[str, Any], rows: list[dict], render_fn, empty_reason: str) -> AggregationResult:\n+        if not rows:\n+            return self._red(query, parsed, empty_reason)\n+        evidence = {\n+            row['part_number']: self.po_store.evidence_for_part(\n+                row['part_number'],\n+                system=parsed['system'] or None,\n+                site_token=parsed['site_token'] or None,\n+                year_from=parsed['year_from'],\n+                year_to=parsed['year_to'],\n+                limit=2,\n+            )\n+            for row in rows\n+        }\n+        text, sources = render_fn(query, rows, evidence, parsed)\n+        return AggregationResult(\n+            tier='GREEN',\n+            query=query,\n+            parsed_params=parsed,\n+            ranked_rows=rows,\n+            per_year_rows={},\n+            evidence_by_part=evidence,\n+            substrate_coverage=coverage,\n+            context_text=text,\n+            sources=sources,\n+            message='',\n+        )\n+\n     def execute(self, query: str) -> AggregationResult:\n         top_n = parse_top_n(query)\n         year_from, year_to = parse_year_range(query)\n@@ -238,42 +262,16 @@ class AggregationExecutor:\n             return self._red(query, parsed, 'no PO pricing rows match the requested spend filters')\n             evidence = {'__scope__': self.po_store.evidence_for_scope(system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, limit=3)}\n             text, sources = self._render_po_spend(query, summary, evidence, parsed)\n             return AggregationResult(tier='GREEN', query=query, parsed_params=parsed, ranked_rows=[summary], per_year_rows={}, evidence_by_part=evidence, substrate_coverage=coverage, context_text=text, sources=sources, message='')\n-        if metric == 'top_ordered':\n-            rows = self.po_store.top_n_parts_by_order_count(limit=top_n, system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, part_prefix=part_prefix or None)\n-            if not rows:\n-                return self._red(query, parsed, 'no PO pricing rows match the requested ordered-part filters')\n-            evidence = {row['part_number']: self.po_store.evidence_for_part(row['part_number'], system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, limit=2) for row in rows}\n-            text, sources = self._render_po_top_ordered(query, rows, evidence, parsed)\n-            return AggregationResult(tier='GREEN', query=query, parsed_params=parsed, ranked_rows=rows, per_year_rows={}, evidence_by_part=evidence, substrate_coverage=coverage, context_text=text, sources=sources, message='')\n-        if metric == 'top_volume':\n-            rows = self.po_store.top_n_parts_by_volume(limit=top_n, system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, part_prefix=part_prefix or None)\n-            if not rows:\n-                return self._red(query, parsed, 'no PO pricing rows match the requested volume filters')\n-            evidence = {row['part_number']: self.po_store.evidence_for_part(row['part_number'], system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, limit=2) for row in rows}\n-            text, sources = self._render_po_top_volume(query, rows, evidence, parsed)\n-            return AggregationResult(tier='GREEN', query=query, parsed_params=parsed, ranked_rows=rows, per_year_rows={}, evidence_by_part=evidence, substrate_coverage=coverage, context_text=text, sources=sources, message='')\n-        if metric == 'longest_lead_time':\n-            rows = self.po_store.longest_lead_time_parts(limit=top_n, system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, part_prefix=part_prefix or None)\n-            if not rows:\n-                return self._red(query, parsed, 'no PO lead-time rows match the requested filters')\n-            evidence = {row['part_number']: self.po_store.evidence_for_part(row['part_number'], system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, limit=2) for row in rows}\n-            text, sources = self._render_po_lead_time(query, rows, evidence, parsed)\n-            return AggregationResult(tier='GREEN', query=query, parsed_params=parsed, ranked_rows=rows, per_year_rows={}, evidence_by_part=evidence, substrate_coverage=coverage, context_text=text, sources=sources, message='')\n-        rows = self.po_store.top_n_parts_by_cost(limit=top_n, system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, part_prefix=part_prefix or None)\n-        if not rows:\n-            return self._red(query, parsed, 'no PO pricing rows match the requested cost filters')\n-        evidence = {row['part_number']: self.po_store.evidence_for_part(row['part_number'], system=system or None, site_token=site or None, year_from=year_from, year_to=year_to, limit=2) for row in rows}\n-        text, sources = self._render_po_top_cost(query, rows, evidence, parsed)\n-"
+    },
+    "commentary_followup": {
+      "stats": {},
+      "grade": {},
+      "answer": ""
+    }
+  },
+  {
+    "target": {
+      "repo_name": "HybridRAG_V2_Dev3",
+      "repo_root": "C:\\HybridRAG_V2_Dev3",
+      "rel_path": "src\\query\\vector_retriever.py",
+      "path": "C:\\HybridRAG_V2_Dev3\\src\\query\\vector_retriever.py"
+    },
+    "context": {
+      "mode": "full",
+      "truncated": false,
+      "comments_count": 137,
+      "outline": "classes=1 functions=40 comments=137 chars=56647\nClasses:\n  - VectorRetriever: lines 12-907\nHighest-complexity functions:\n  - _path_hint_groups: lines 288-423, complexity_score=584\n  - _metadata_filter_groups: lines 105-215, complexity_score=527\n  - _cdrl_title_hints: lines 569-617, complexity_score=281\n  - _should_allow_path_tail_fallback: lines 848-873, complexity_score=170\n  - _a027_subtype_hints: lines 652-678, complexity_score=147\n  - _metadata_path_hits: lines 257-282, complexity_score=106\n  - _metadata_field_hits: lines 75-99, complexity_score=97\n  - _temporal_path_terms: lines 767-789, complexity_score=95\n  - _prioritize_path_hits: lines 878-907, complexity_score=94\n  - search: lines 30-51, complexity_score=94\n  - _requested_source_exts: lines 807-824, complexity_score=90\n  - _extract_document_types: lines 526-544, complexity_score=83\n  - _extract_contract_periods: lines 482-499, complexity_score=82\n  - _procurement_path_hints: lines 727-744, complexity_score=66\n  - _extract_program_names: lines 504-521, complexity_score=66\n  - priority: lines 891-906, complexity_score=64\n  - _looks_like_cap_query: lines 640-647, complexity_score=64\n  - _extract_document_categories: lines 549-564, complexity_score=56\n  - _shipment_mode_hints: lines 794-802, complexity_score=49\n  - __init__: lines 16-24, complexity_score=49\n  - _system_family_hints: lines 749-762, complexity_score=46\n  - _extract_cdrl_codes: lines 438-450, complexity_score=45\n  - _expand_program_name_variants: lines 240-252, complexity_score=45\n  - _dedupe_filter_groups: lines 223-235, complexity_score=45\n  - _cdrl_code_hints: lines 622-629, complexity_score=40\n  - _env_int: lines 61-69, complexity_score=33\n  - _extract_site_hint: lines 710-716, complexity_score=23\n  - _extract_known_site: lines 695-699, complexity_score=21\n  - _is_reference_did_query: lines 829-831, complexity_score=19\n  - _looks_like_a027_subtype_aggregate: lines 689-690, complexity_score=18"
+    },
+    "first": {
+      "stats": {
+        "elapsed_s": 307.538,
+        "prompt_tokens": 13985,
+        "eval_tokens": 8192,
+        "total_duration_ns": 305238821200,
+        "eval_duration_ns": 282519686200
+      },
+      "grade": {
+        "has_patch_section": false,
+        "has_tests_section": false,
+        "mentions_behavior_preservation": false,
+        "mentions_risk": false,
+        "has_unified_diff_markers": false,
+        "commentary_update_detected": false,
+        "context_mode": "full",
+        "source_comments_count": 137,
+        "contains_think_tag": false
+      },
+      "answer": ""
+    },
+    "commentary_followup": {
+      "stats": {
+        "elapsed_s": 52.598,
+        "prompt_tokens": 940,
+        "eval_tokens": 1516,
+        "total_duration_ns": 50295947900,
+        "eval_duration_ns": 47612303800
+      },
+      "grade": {
+        "has_patch_section": true,
+        "has_tests_section": false,
+        "mentions_behavior_preservation": true,
+        "mentions_risk": true,
+        "has_unified_diff_markers": true,
+        "commentary_update_detected": true,
+        "context_mode": "full",
+        "source_comments_count": 137,
+        "contains_think_tag": false
+      },
+      "answer": "COMMENTARY_VERDICT:\nThe previous patch needs commentary updates. The module has 137 comments across 56647 chars, with the highest-complexity functions (`_path_hint_groups` at 584, `_metadata_filter_groups` at 527) being core query-processing paths. A refactor that changes structure, algorithm, risk, or tradeoff in these functions must update stale comments and add commentary for new complexity.\n\nREVISED_PATCH:\n```diff\n--- a/HybridRAG_V2_Dev3/src/query/vector_retriever.py\n+++ b/HybridRAG_V2_Dev3/src/query/vector_retriever.py\n@@ -102,7 +102,10 @@ class VectorRetriever:\n         return self._env_int(env)\n \n     def _metadata_filter_groups(self, query: str) -> list[dict[str, Any]]:\n-        # Build metadata filter groups from query hints\n+        # Build metadata filter groups from query hints.\n+        # Each group is a conjunctive filter set; groups are disjunctive.\n+        # The order is intentional: path hints first (highest recall), then\n+        # document-type hints, then temporal hints, then fallback path hints.\n         groups: list[dict[str, Any]] = []\n         path_groups = self._path_hint_groups(query)\n         if path_groups:\n@@ -285,7 +288,10 @@ class VectorRetriever:\n         return groups\n \n     def _path_hint_groups(self, query: str) -> list[dict[str, Any]]:\n-        # Extract path hints from query\n+        # Extract path hints from query.\n+        # Path hints are the highest-recall metadata filter because they match\n+        # the directory structure used by the vector store. This function\n+        # returns multiple groups to preserve disjunctive query intent.\n         groups: list[dict[str, Any]] = []\n         path_terms = self._temporal_path_terms(query)\n         if path_terms:\n@@ -420,7 +426,10 @@ class VectorRetriever:\n         return groups\n \n     def _dedupe_filter_groups(self, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:\n-        # Remove duplicate filter groups\n+        # Remove duplicate filter groups.\n+        # Deduplication is necessary because multiple hint extractors can\n+        # produce equivalent filter sets. This preserves query intent while\n+        # avoiding redundant vector store queries.\n         seen: set[str] = set()\n         deduped: list[dict[str, Any]] = []\n         for group in groups:\n@@ -845,7 +854,10 @@ class VectorRetriever:\n         return False\n \n     def _should_allow_path_tail_fallback(self, query: str) -> bool:\n-        # Determine if path tail fallback should be allowed\n+        # Determine if path tail fallback should be allowed.\n+        # Path tail fallback is a recall tradeoff: it increases recall for\n+        # ambiguous queries but can reduce precision for specific queries.\n+        # This function balances that tradeoff based on query characteristics.\n         if self._looks_like_cap_query(query):\n             return True\n         if self._looks_like_a027_subtype_aggregate(query):\n@@ -875,7 +887,10 @@ class VectorRetriever:\n         return False\n \n     def _prioritize_path_hits(self, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:\n-        # Prioritize path hits over other metadata filters\n+        # Prioritize path hits over other metadata filters.\n+        # Path hits are prioritized because they match the vector store's\n+        # directory structure, which provides the highest recall for\n+        # contract-related queries.\n         prioritized: list[dict[str, Any]] = []\n         for group in groups:\n             if \"path\" in group:\n```\n\nCOMMENTARY_RATIONALE:\nThe module has 137 comments across 56647 chars, with the highest-complexity functions being `_path_hint_groups` (584) and `_metadata_filter_groups` (527). These functions are core query-processing paths that determine recall/precision tradeoffs. The revised patch updates stale comments to explain:\n1. The disjunctive/conjunctive filter group semantics\n2. The intentional ordering of filter groups\n3. The recall tradeoff of path tail fallback\n4. The deduplication necessity for multiple hint extractors\n5. The path hit prioritization rationale\n\nThese commentary updates are necessary because the refactor changes structure, algorithm, risk, or tradeoff in these high-complexity functions. Without updated commentary, future maintainers cannot understand the query processing intent."
+    }
+  },
+  {
+    "target": {
+      "repo_name": "CorpusForge_Dev",
+      "repo_root": "C:\\CorpusForge_Dev",
+      "rel_path": "src\\download\\syncer.py",
+      "path": "C:\\CorpusForge_Dev\\src\\download\\syncer.py"
+    },
+    "context": {
+      "mode": "full",
+      "truncated": false,
+      "comments_count": 64,
+      "outline": "classes=3 functions=40 comments=64 chars=34982\nClasses:\n  - TransferStats: lines 43-66\n  - _CopyResult: lines 71-79\n  - BulkSyncer: lines 195-626\nHighest-complexity functions:\n  - _run_parallel_stream: lines 338-419, complexity_score=306\n  - _copy_one: lines 424-474, complexity_score=179\n  - submit_next: lines 358-388, complexity_score=103\n  - __init__: lines 197-220, complexity_score=96\n  - _apply_result: lines 571-592, complexity_score=86\n  - _stream_all_sources: lines 283-301, complexity_score=83\n  - _copy_stream_with_stall_timeout: lines 163-190, complexity_score=76\n  - _run_transfer: lines 247-279, complexity_score=73\n  - _iter_source_files: lines 305-320, complexity_score=72\n  - _copy_stream_inner: lines 140-158, complexity_score=67\n  - _quarantine_file: lines 530-547, complexity_score=58\n  - _stat_with_timeout: lines 100-118, complexity_score=51\n  - _is_already_synced: lines 496-508, complexity_score=45\n  - _can_read_file: lines 123-136, complexity_score=38\n  - _sha256_file: lines 87-95, complexity_score=33\n  - _cleanup_incoming: lines 549-556, complexity_score=32\n  - _relative_path: lines 478-484, complexity_score=31\n  - _start_checkpoint_thread: lines 602-612, complexity_score=27\n  - _pending_manifest_sources: lines 324-334, complexity_score=27\n  - _preserve_metadata: lines 518-526, complexity_score=25\n  - maybe_emit_progress: lines 348-356, complexity_score=25\n  - _try_read: lines 126-132, complexity_score=23\n  - _emit_progress: lines 621-626, complexity_score=22\n  - _stop_checkpoint_thread: lines 614-619, complexity_score=22\n  - _loop: lines 605-610, complexity_score=22\n  - run: lines 233-237, complexity_score=21\n  - discover_files: lines 224-229, complexity_score=14\n  - _safe_size: lines 594-598, complexity_score=13\n  - _hash_file: lines 510-514, complexity_score=13\n  - _copy: lines 174-178, complexity_score=13"
+    },
+    "first": {
+      "stats": {
+        "elapsed_s": 99.385,
+        "prompt_tokens": 8398,
+        "eval_tokens": 2577,
+        "total_duration_ns": 97094747000,
+        "eval_duration_ns": 84769056600
+      },
+      "grade": {
+        "has_patch_section": true,
+        "has_tests_section": true,
+        "mentions_behavior_preservation": true,
+        "mentions_risk": true,
+        "has_unified_diff_markers": true,
+        "commentary_update_detected": true,
+        "context_mode": "full",
+        "source_comments_count": 64,
+        "contains_think_tag": false
+      },
+      "answer": "VERDICT:\nExtract `_submit_next_file` from the nested `submit_next` helper inside `_run_parallel_stream`. The helper currently mixes iterator exhaustion tracking with file admission, manifest recording, non-copy result handling, and future submission. Extracting the file-submission phase makes the parallel dispatch loop readable and the admission path independently testable.\n\nPATCH:\n```diff\n--- a/src/download/syncer.py\n+++ b/src/download/syncer.py\n@@ -287,6 +287,42 @@ class BulkSyncer:\n             logger.debug('Could not load pending transfer manifest seeds', exc_info=True)\n             return []\n\n+    def _submit_next_file(self, src_file: Path, pool: ThreadPoolExecutor, pending: dict, stats: TransferStats, known_total_bytes: int | None) -> bool:\n+        try:\n+            stat = src_file.stat()\n+        except OSError as exc:\n+            self._record_failed_discovery(stats, src_file, str(exc))\n+            return True\n+        rel = self._relative_path(src_file)\n+        decision = self._admission_policy.decide(src_file)\n+        stats.total_files += 1\n+        if known_total_bytes is None and decision.should_copy:\n+            stats.bytes_total += int(stat.st_size)\n+        stats.current_file = rel.as_posix()\n+        if self._manifest:\n+            self._manifest.record_source_file(self._run_id, source_path=str(src_file), relative_path=rel.as_posix(), file_size=int(stat.st_size), file_mtime=float(stat.st_mtime), status=decision.action if not decision.should_copy else 'discovered')\n+        if not decision.should_copy:\n+            self._record_transfer(src_file, rel, '', result=decision.action, file_size_source=int(stat.st_size), error_message=decision.reason, transfer_start=_utc_now(), transfer_end=_utc_now())\n+            self._apply_result(stats, src_file, _CopyResult(status=decision.action, error=decision.reason))\n+            return True\n+        future = pool.submit(self._copy_one, src_file)\n+        pending[future] = src_file\n+        return True\n+\n     # ALGORITHM: Bounded parallel dispatcher. Submits tasks up to `max_inflight`. Waits for completion with `FIRST_COMPLETED`. Handles cancellation, progress emission, and result aggregation.\n     # TRADEOFF: `max_inflight = workers * 4` allows pipeline overlap for I/O-bound workloads. Higher memory/disk queue pressure vs. maximizing throughput. `wait` with timeout prevents blocking on slow futures.\n     def _run_parallel_stream(self, files: Iterable[Path], stats: TransferStats, start_time: float, *, known_total_bytes: int | None) -> None:\n@@ -300,33 +336,12 @@ class BulkSyncer:\n                 stats.elapsed_seconds = now - start_time\n                 self._emit_progress(stats)\n                 last_progress_time = now\n                 last_progress_done = done\n\n         def submit_next(pool: ThreadPoolExecutor) -> bool:\n             nonlocal exhausted\n             if exhausted or self._should_stop():\n                 return False\n             try:\n                 src_file = next(iterator)\n             except StopIteration:\n                 exhausted = True\n                 return False\n-            try:\n-                stat = src_file.stat()\n-            except OSError as exc:\n-                self._record_failed_discovery(stats, src_file, str(exc))\n-                maybe_emit_progress()\n-                return True\n-            rel = self._relative_path(src_file)\n-            decision = self._admission_policy.decide(src_file)\n-            stats.total_files += 1\n-            if known_total_bytes is None and decision.should_copy:\n-                stats.bytes_total += int(stat.st_size)\n-            stats.current_file = rel.as_posix()\n-            if self._manifest:\n-                self._manifest.record_source_file(self._run_id, source_path=str(src_file), relative_path=rel.as_posix(), file_size=int(stat.st_size), file_mtime=float(stat.st_mtime), status=decision.action if not decision.should_copy else 'discovered')\n-            if not decision.should_copy:\n-                self._record_transfer(src_file, rel, '', result=decision.action, file_size_source=int(stat.st_size), error_message=decision.reason, transfer_start=_utc_now(), transfer_end=_utc_now())\n-                self._apply_result(stats, src_file, _CopyResult(status=decision.action, error=decision.reason))\n-                maybe_emit_progress()\n-                return True\n-            future = pool.submit(self._copy_one, src_file)\n-            pending[future] = src_file\n+            return self._submit_next_file(src_file, pool, pending, stats, known_total_bytes)\n         with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix='sync') as pool:\n             while len(pending) < max_inflight and submit_next(pool):\n                 pass\n```\n\nTESTS:\n- `test_submit_next_file_records_failed_discovery_on_stat_error`: stat raises OSError → `stats.files_failed` and `stats.errors` updated, returns True.\n- `test_submit_next_file_defers_unsupported_file`: admission policy returns `should_copy=False` → manifest records non-copy status, `_apply_result` called with deferred/unsupported status, no future submitted.\n- `test_submit_next_file_submits_copy_future`: admission policy returns `should_copy=True` → future in `pending`, `stats.total_files` incremented, `stats.bytes_total` updated when `known_total_bytes` is None.\n- `test_run_parallel_stream_still_emits_progress_after_extraction`: regression test that progress callbacks are still emitted during the parallel loop.\n\nRISKS:\n- The extracted method receives `pending` by reference; mutation is intentional and preserved.\n- `maybe_emit_progress` is no longer called inside `_submit_next_file`; it is still called by the outer loop after `submit_next` returns, so progress emission timing is unchanged.\n- If `_submit_next_file` is later called outside `_run_parallel_stream`, `stats.elapsed_seconds` is not updated inside it; that is correct because elapsed time belongs to the loop lifecycle."
+    },
+    "commentary_followup": {
+      "stats": {},
+      "grade": {},
+      "answer": ""
+    }
+  }
+]

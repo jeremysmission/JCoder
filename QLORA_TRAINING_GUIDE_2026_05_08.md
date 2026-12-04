@@ -1,5 +1,11 @@
 # QLoRA Fine-Tuning Guide: Qwen3.6-27B on RTX 3090 (Windows)
 
+> **Status, 2026-12-02.** The procedure is unchanged. The round-2 result is
+> `models/jcoder_qlora_round2_targeted/jcoder-qwen27b-r2-q4_k_m.gguf`. JCoder
+> runs it through the `llamacpp` or `ollama` provider profile
+> ([docs/PROVIDERS.md](docs/PROVIDERS.md)). Strata 0.1.70 does not load this
+> model family, so a fine-tune meant for Strata needs a base Strata supports.
+
 **Author:** Jeremy Randall / CoPilot+
 **Hardware:** Beast — Dual RTX 3090 (24GB each), Windows 11, CUDA 12.8
 **Date:** 2026-05-08

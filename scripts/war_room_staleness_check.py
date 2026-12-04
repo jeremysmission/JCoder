@@ -20,7 +20,7 @@ from pathlib import Path
 
 WAR_ROOM = Path(os.environ.get(
     "WAR_ROOM_DIR",
-    r"C:\Users\jerem\.ai_handoff",
+    str(Path.home() / ".ai_handoff"),
 ))
 
 ROLES = {
@@ -33,10 +33,10 @@ ROLES = {
     "codex":  {"prefix": "codex_coordinator_", "label": "Codex Coordinator"},
 }
 
-SPRINT_CONTEXT = """
+SPRINT_CONTEXT = f"""
 Active repo: C:\\HybridRAG3_Educational
 Current head: see `git log --oneline -1` in the repo
-War room: C:\\Users\\jerem\\.ai_handoff\\
+War room: {WAR_ROOM}
 Sprint docs: docs/09_project_mgmt/SPRINT_PLAN_NEXT_5.md
 Session report: docs/09_project_mgmt/SESSION_REPORT_2026-03-19_CODER2.md
 """

@@ -1,8 +1,8 @@
 # JCODER QLORA SMOKE TEST
 # Proves entire pipeline: install -> load -> train -> GGUF -> Ollama -> verify
 # Should complete in ~20 minutes on a single 3090.
-# Run from: C:/Users/jerem/JCoder
-# Venv: C:/QLoRA_Training/.venv/Scripts/python.exe scripts/smoke_test_qlora.py
+# Run from anywhere: output goes to <repo>/models/smoke_test.
+# Venv: <qlora venv>/Scripts/python.exe scripts/smoke_test_qlora.py
 
 from __future__ import annotations
 
@@ -10,6 +10,12 @@ import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTHONUTF8", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+# Keep an HF_HOME that is already set; otherwise use this box's shared cache
+# (or $JCODER_HF_CACHE) only when it exists, else the Hugging Face default.
+_HF_CACHE = os.environ.get("JCODER_HF_CACHE", r"C:\hybridrag_cache\huggingface")
+if "HF_HOME" not in os.environ and os.path.isdir(_HF_CACHE):
+    os.environ["HF_HOME"] = _HF_CACHE
+os.environ["TORCHDYNAMO_DISABLE"] = "1"
 
 try:
     import truststore
@@ -37,7 +43,7 @@ def pick_best_gpu() -> int:
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,memory.used,temperature.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
         lines = [l.strip() for l in result.stdout.strip().splitlines() if l.strip()]
         gpus = []
@@ -59,8 +65,12 @@ TRAINING_GPU = pick_best_gpu()
 os.environ["CUDA_VISIBLE_DEVICES"] = str(TRAINING_GPU)
 print(f"Training on GPU {TRAINING_GPU}")
 
-OUTPUT_DIR = Path("models/smoke_test")
+# Repo-relative (not cwd-relative).  Model names are overridable; the old
+# values stay the defaults.
+OUTPUT_DIR = Path(__file__).resolve().parent.parent / "models" / "smoke_test"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+BASE_MODEL_NAME = os.environ.get("JCODER_QLORA_BASE_MODEL", "unsloth/Qwen3.6-27B")
+OLLAMA_BASE_MODEL = os.environ.get("JCODER_SMOKE_BASE_MODEL", "qwen3.6:27b-q4_K_M")
 
 SMOKE_DATA = [
     {
@@ -199,7 +209,7 @@ def main() -> None:
     from unsloth import FastLanguageModel
 
     model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name="unsloth/Qwen3.6-27B",
+        model_name=BASE_MODEL_NAME,
         max_seq_length=2048,
         load_in_4bit=True,
         dtype=None,
@@ -226,16 +236,29 @@ def main() -> None:
     # ------------------------------------------------------------------
     step_banner(4, "Train — 10 steps only")
     # ------------------------------------------------------------------
-    from trl import SFTTrainer
-    from transformers import TrainingArguments
+    from trl import SFTTrainer, SFTConfig
+    from datasets import Dataset
+    from unsloth.chat_templates import get_chat_template
     from unsloth import is_bfloat16_supported
+
+    tokenizer = get_chat_template(tokenizer, chat_template="chatml")
+
+    smoke_dataset = Dataset.from_list(SMOKE_DATA)
+
+    def formatting_func(examples):
+        convos = examples["messages"]
+        texts = [tokenizer.apply_chat_template(c, tokenize=False, add_generation_prompt=False) for c in convos]
+        return {"text": texts}
+
+    smoke_dataset = smoke_dataset.map(formatting_func, batched=True)
 
     trainer = SFTTrainer(
         model=model,
         tokenizer=tokenizer,
-        train_dataset=SMOKE_DATA,
-        args=TrainingArguments(
+        train_dataset=smoke_dataset,
+        args=SFTConfig(
             output_dir=str(OUTPUT_DIR / "checkpoints"),
+            max_seq_length=2048,
             per_device_train_batch_size=1,
             gradient_accumulation_steps=1,
             max_steps=10,
@@ -268,31 +291,44 @@ def main() -> None:
     if not gguf_files:
         print("FATAL: No GGUF file produced.")
         sys.exit(1)
-    gguf_path = gguf_files[0]
+    # glob order is arbitrary and the directory may also hold an unquantised
+    # intermediate: take the Q4_K_M file when there is one.
+    gguf_path = sorted(
+        gguf_files, key=lambda p: ("q4_k_m" not in p.name.lower(), p.name.lower()))[0]
     gguf_size = gguf_path.stat().st_size / 1e9
     print(f"GGUF file: {gguf_path.name} ({gguf_size:.1f} GB)")
 
     # ------------------------------------------------------------------
     step_banner(6, "Create Ollama Modelfile + import")
     # ------------------------------------------------------------------
+    # FROM is relative to the Modelfile (Ollama resolves it against the
+    # Modelfile's directory), so the folder can be moved to another machine.
+    modelfile_path = OUTPUT_DIR / "Modelfile"
+    gguf_rel = os.path.relpath(str(gguf_path), str(modelfile_path.parent)).replace(os.sep, "/")
     modelfile_content = (
-        f"FROM {gguf_path.resolve()}\n"
+        f"FROM ./{gguf_rel}\n"
         "PARAMETER num_ctx 2048\n"
         "PARAMETER temperature 0\n"
         'PARAMETER stop "<|im_end|>"\n'
         'PARAMETER stop "<|endoftext|>"\n'
         'SYSTEM "You are JCoder, a Python coding assistant specialized in RAG systems."\n'
     )
-    modelfile_path = OUTPUT_DIR / "Modelfile"
     modelfile_path.write_text(modelfile_content, encoding="utf-8")
 
     print("Running: ollama create jcoder-smoke-test ...")
-    result = subprocess.run(
-        ["ollama", "create", "jcoder-smoke-test", "-f", str(modelfile_path)],
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
+    try:
+        result = subprocess.run(
+            ["ollama", "create", "jcoder-smoke-test", "-f", str(modelfile_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            cwd=str(modelfile_path.parent),
+        )
+    except FileNotFoundError:
+        print(f"FATAL: ollama is not installed / not on PATH. Modelfile: {modelfile_path}")
+        sys.exit(1)
     if result.returncode != 0:
         print(f"FATAL: ollama create failed:\n{result.stderr}")
         sys.exit(1)
@@ -302,7 +338,7 @@ def main() -> None:
     step_banner(7, "Canary test — base vs fine-tuned")
     # ------------------------------------------------------------------
     canary = "Write a Python function to deduplicate text chunks using content hashing."
-    models_to_test = ["qwen3.6:27b-q4_K_M", "jcoder-smoke-test"]
+    models_to_test = [OLLAMA_BASE_MODEL, "jcoder-smoke-test"]
 
     for model_name in models_to_test:
         print(f"\n--- {model_name} ---")
@@ -311,6 +347,8 @@ def main() -> None:
                 ["ollama", "run", model_name, canary],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
             )
             output = r.stdout.strip()[:600]

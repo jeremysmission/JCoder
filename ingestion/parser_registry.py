@@ -15,6 +15,11 @@ from typing import Any, Dict, Optional, Tuple
 # Extension -> (module_path, class_name) for lazy loading.
 # Parsers are only imported when first needed.
 _PARSER_MAP = {
+    # PDF and current Office formats (structure-aware; see ingestion/library.py
+    # for the path that also keeps headings and page numbers)
+    ".pdf": ("ingestion.pdf_parser", "PdfParser"),
+    ".docx": ("ingestion.office_modern_parser", "DocxParser"),
+    ".pptx": ("ingestion.office_modern_parser", "PptxParser"),
     # Legacy Office binary (97-2003)
     ".xls": ("ingestion.office_xls_parser", "XlsParser"),
     ".ppt": ("ingestion.office_ppt_parser", "PptParser"),

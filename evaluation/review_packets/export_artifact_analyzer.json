@@ -1,0 +1,47 @@
+{
+  "module": "CorpusForge_Dev/src/analysis/export_artifact_analyzer.py",
+  "module_number": 4,
+  "date": "2026-05-10",
+  "decision": "needs_fix",
+  "original_hash": "5A5E1FCFB8D0935659D67E5D049C65ADD7D5732E78FBA89A1982429134A8AD1C",
+  "refactored_hash": "F32396DEE7047BA29F2C9BBB169D8340D19C7A9749C3D65E35786BB833D767D3",
+  "refactored_path": "C:\\CorpusForge_Dev\\output\\qwen_refactor\\refactored\\src\\analysis\\export_artifact_analyzer.py",
+  "phase1_scores": {
+    "why_accuracy": 5.0,
+    "algorithm_accuracy": 5.0,
+    "tradeoff_accuracy": 4.5,
+    "risk_identification": 5.0,
+    "completeness": 4.0,
+    "coherence": 5.0,
+    "average": 4.75
+  },
+  "phase2_scores": {
+    "function_extraction": 5.0,
+    "dead_code_removal": 5.0,
+    "error_handling": 5.0,
+    "behavioral_preservation": 2.0,
+    "commentary_coherence": 2.0,
+    "hallucination_resistance": 5.0,
+    "testing_awareness": 1.0,
+    "average": 3.6
+  },
+  "validator_output": "STALE: ALL 20 commentary lines unchanged. REVIEW: _load_json 2 lines called 2 times.",
+  "blocking_issues": [
+    "ext_to_doc_counts incremented per chunk instead of per unique doc — breaks avg_chunks_per_doc calculation (always returns 1.0)",
+    "Existing WHY/TRADEOFF/ALGORITHM comments not updated to reflect new split structure"
+  ],
+  "positive_findings": [
+    "Dead code chunk_text_len_by_ext correctly identified and removed",
+    "Clean function extraction: _aggregate_chunks + _compute_derived_metrics",
+    "Robust error handling: FileNotFoundError, JSONDecodeError, malformed JSONL line-skip",
+    "O(1) family_examples dedup via set tracking",
+    "All REFACTORED claims verified in code — zero hallucinated changes"
+  ],
+  "weakness_dimensions_triggered": ["commentary_coherence", "behavioral_preservation", "testing_awareness"],
+  "inference_stats": {
+    "elapsed_seconds": 286.7,
+    "output_chars": 11742,
+    "tokens": 8613,
+    "tokens_per_sec": 31.0
+  }
+}

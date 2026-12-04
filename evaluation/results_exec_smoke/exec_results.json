@@ -1,0 +1,53 @@
+[
+  {
+    "question_id": "rag_ret_001",
+    "category": "rag_retrieval",
+    "keyword_score": 0.8375,
+    "exec_status": "fail",
+    "exec_score": 0.7,
+    "error_class": "import:unknown",
+    "blocks_found": 1,
+    "elapsed_s": 1.84,
+    "stderr_head": "Traceback (most recent call last):\n  File \"C:\\Users\\jerem\\AppData\\Local\\Temp\\tmpvwolmyvp.py\", line 2, in <module>\n    from lancedb.pydantic import LanceModel, Vector, Text\nImportError: cannot import name 'Text' from 'lancedb.pydantic' (C:\\Users\\jerem\\JCoder\\.venv\\Lib\\site-packages\\lancedb\\pydantic.p"
+  },
+  {
+    "question_id": "rag_ret_002",
+    "category": "rag_retrieval",
+    "keyword_score": 0.8143,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.56
+  },
+  {
+    "question_id": "rag_ret_003",
+    "category": "rag_retrieval",
+    "keyword_score": 0.8714,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 1.55
+  },
+  {
+    "question_id": "rag_ret_004",
+    "category": "rag_retrieval",
+    "keyword_score": 0.8571,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.81
+  },
+  {
+    "question_id": "rag_ret_005",
+    "category": "rag_retrieval",
+    "keyword_score": 0.9,
+    "exec_status": "pass",
+    "exec_score": 1.0,
+    "error_class": "",
+    "blocks_found": 1,
+    "elapsed_s": 0.55
+  }
+]

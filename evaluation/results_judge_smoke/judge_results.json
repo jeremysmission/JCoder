@@ -1,0 +1,26 @@
+[
+  {
+    "question_id": "agent_vague_001",
+    "category": "agentic_self_generate",
+    "keyword_score": 0.97,
+    "judge_score": 0.66,
+    "judge_subscores": {
+      "correctness": 7,
+      "completeness": 6,
+      "code_quality": 6,
+      "practical_utility": 7,
+      "would_execute": 7,
+      "brief_rationale": "Solid diagnostic approach for RAG retrieval issues with correct use of FAISS similarity_search_with_score, but uses deprecated langchain imports, the response is truncated, and the 0.5 L2 threshold is presented without sufficient caveats about its dependency on embedding model and normalization."
+    },
+    "keyword_subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.9,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.97
+    },
+    "delta": -0.31,
+    "elapsed_s": 7.9
+  }
+]

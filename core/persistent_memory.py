@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 import uuid
@@ -26,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, is_since, since_epoch
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
@@ -68,9 +71,14 @@ class PatternMatch:
 
 @dataclass
 class MemorySearchResult:
-    """Result from searching persistent memory."""
+    """Result from searching persistent memory.
+
+    ``relevance`` is the keyword match alone; ``score`` is that match
+    scaled by how recent the entry is (what the results are ordered by).
+    """
     entry: MemoryEntry
     relevance: float
+    score: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -166,9 +174,21 @@ class SQLiteMemoryBackend:
     FTS5 provides fast keyword search across all interactions.
     """
 
-    def __init__(self, db_path: str | Path):
+    # How many keyword hits are re-ranked with recency per search.
+    CANDIDATE_POOL = 50
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
+    ):
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        # Recency is a bias on the ranking, never a filter (strength 0 = off).
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._owner = SQLiteConnectionOwner(self._db_path)
         self._init_schema()
 
@@ -188,8 +208,12 @@ class SQLiteMemoryBackend:
             entry.entry_id = f"mem_{uuid.uuid4().hex[:12]}"
 
         conn = self._conn
+        # Explicit DELETE instead of INSERT OR REPLACE: REPLACE removes the
+        # old row without firing the memory_ad trigger, which leaves the old
+        # row's tokens orphaned in the external-content FTS index.
+        conn.execute("DELETE FROM memories WHERE entry_id = ?", (entry.entry_id,))
         conn.execute(
-            "INSERT OR REPLACE INTO memories "
+            "INSERT INTO memories "
             "(entry_id, session_id, entry_type, query, response, "
             "metadata_json, tags, quality_score, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -204,14 +228,31 @@ class SQLiteMemoryBackend:
         log.debug("Stored memory %s (type=%s)", entry.entry_id, entry.entry_type)
         return entry.entry_id
 
-    def search(self, query: str, limit: int = 10) -> List[MemorySearchResult]:
-        """Search memories by keyword (FTS5)."""
+    def search(self, query: str, limit: int = 10, since: Any = None,
+               now: Optional[float] = None) -> List[MemorySearchResult]:
+        """Search memories by keyword (FTS5), newer entries favoured.
+
+        The keyword match is scaled by recency (``self.recency``): of two
+        entries that match about equally the newer comes first, while a
+        clearly better match still wins however old it is.  Entries
+        recorded for the same query are returned newest first, so a later
+        answer is seen before the one it replaces.  ``since`` (epoch
+        seconds or ISO time) keeps only entries created at or after it.
+        """
         limit = min(limit, 10_000)
+        if limit <= 0:
+            return []
         # Sanitize query for FTS5
-        safe_query = " ".join(
-            w for w in query.split()
-            if w and not any(c in w for c in "(){}[]\"'*:")
-        )
+        # Words carrying FTS5 syntax characters are dropped (as before);
+        # the rest are reduced to word tokens and quoted, so punctuation
+        # ("error?", "import-error") and bare operators (AND/OR/NOT) can no
+        # longer turn the query into a syntax error. Terms stay AND-ed.
+        tokens: List[str] = []
+        for w in query.split():
+            if any(c in w for c in "(){}[]\"'*:"):
+                continue
+            tokens.extend(re.findall(r"\w+", w))
+        safe_query = " ".join(f'"{t}"' for t in tokens)
         if not safe_query.strip():
             return []
 
@@ -221,7 +262,9 @@ class SQLiteMemoryBackend:
                 "JOIN memories m ON f.rowid = m.rowid "
                 "WHERE memory_fts MATCH ? "
                 "ORDER BY rank LIMIT ?",
-                (safe_query, limit),
+                # More than asked for: recency can lift a hit from further
+                # down the keyword ranking into the returned ones.
+                (safe_query, max(limit * 4, self.CANDIDATE_POOL)),
             ).fetchall()
         except sqlite3.OperationalError:
             log.debug("FTS5 search failed for query: %s", safe_query, exc_info=True)
@@ -230,9 +273,38 @@ class SQLiteMemoryBackend:
         results = []
         for r in rows:
             entry = self._row_to_entry(r[:9])
+            if not is_since(entry.created_at or None, since):
+                continue
             relevance = -r[9] if len(r) > 9 else 0.0  # FTS5 rank is negative
-            results.append(MemorySearchResult(entry=entry, relevance=relevance))
-        return results
+            results.append(MemorySearchResult(
+                entry=entry, relevance=relevance,
+                score=self.recency.blend(relevance, entry.created_at or None, now)))
+        results.sort(key=lambda res: res.score, reverse=True)
+        return self._newest_first_per_query(results)[:limit]
+
+    @staticmethod
+    def _newest_first_per_query(
+        results: List[MemorySearchResult],
+    ) -> List[MemorySearchResult]:
+        """Within entries recorded for the same query, put the newest first.
+
+        The positions the group holds in the ranking stay as they are;
+        only which of its entries sits in which position changes.
+        """
+        slots: Dict[tuple, List[int]] = {}
+        for position, res in enumerate(results):
+            key = (res.entry.entry_type,
+                   " ".join(res.entry.query.lower().split())[:200])
+            slots.setdefault(key, []).append(position)
+        ordered = list(results)
+        for key, positions in slots.items():
+            if len(positions) < 2 or not key[1]:
+                continue
+            members = sorted((results[p] for p in positions),
+                             key=lambda res: res.entry.created_at, reverse=True)
+            for position, res in zip(positions, members):
+                ordered[position] = res
+        return ordered
 
     def get_by_session(self, session_id: str, limit: int = 100) -> List[MemoryEntry]:
         """Get all memories from a specific session."""
@@ -244,13 +316,25 @@ class SQLiteMemoryBackend:
         ).fetchall()
         return [self._row_to_entry(r) for r in rows]
 
-    def get_recent(self, limit: int = 50) -> List[MemoryEntry]:
-        """Get most recent memories across all sessions."""
+    def get_recent(self, limit: int = 50, since: Any = None) -> List[MemoryEntry]:
+        """Get most recent memories across all sessions, newest first.
+
+        ``since`` (epoch seconds or ISO time) keeps only entries created at
+        or after that time: what is new since the last cycle.
+        """
         limit = min(limit, 10_000)
-        rows = self._conn.execute(
-            "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        cutoff = since_epoch(since)
+        if cutoff is None:
+            rows = self._conn.execute(
+                "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM memories WHERE created_at >= ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (cutoff, limit),
+            ).fetchall()
         return [self._row_to_entry(r) for r in rows]
 
     def detect_patterns(self, min_occurrences: int = 3) -> List[PatternMatch]:
@@ -324,7 +408,8 @@ class SQLiteMemoryBackend:
 
     def summarize_session(self, session_id: str) -> Dict[str, Any]:
         """Generate and store a session summary."""
-        entries = self.get_by_session(session_id)
+        # get_by_session defaults to 100 rows; a summary covers the session.
+        entries = self.get_by_session(session_id, limit=10_000)
         if not entries:
             return {}
 
@@ -453,8 +538,14 @@ class PersistentMemory:
         self,
         backend: Optional[SQLiteMemoryBackend] = None,
         db_path: str | Path = "_persistent_memory/memory.db",
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
-        self._backend = backend or SQLiteMemoryBackend(db_path)
+        # The recency settings apply to the default backend; a backend
+        # passed in keeps its own.
+        self._backend = backend or SQLiteMemoryBackend(
+            db_path, recency_half_life_days, recency_strength, recency_floor)
 
     def record_interaction(
         self,
@@ -516,17 +607,24 @@ class PersistentMemory:
         )
         return self._backend.store(entry)
 
-    def recall(self, query: str, limit: int = 10) -> List[MemorySearchResult]:
-        """Search persistent memory for relevant context."""
-        return self._backend.search(query, limit=limit)
+    def recall(self, query: str, limit: int = 10,
+               since: Any = None) -> List[MemorySearchResult]:
+        """Search persistent memory for relevant context (newer favoured;
+        ``since`` keeps only what was recorded at or after that time)."""
+        if since is None:
+            return self._backend.search(query, limit=limit)
+        return self._backend.search(query, limit=limit, since=since)
 
     def recall_session(self, session_id: str) -> List[MemoryEntry]:
         """Get all memories from a specific session."""
         return self._backend.get_by_session(session_id)
 
-    def recent(self, limit: int = 20) -> List[MemoryEntry]:
-        """Get recent memories across sessions."""
-        return self._backend.get_recent(limit=limit)
+    def recent(self, limit: int = 20, since: Any = None) -> List[MemoryEntry]:
+        """Get recent memories across sessions, newest first (``since``:
+        only what is new since that time)."""
+        if since is None:
+            return self._backend.get_recent(limit=limit)
+        return self._backend.get_recent(limit=limit, since=since)
 
     def find_patterns(self, min_occurrences: int = 3) -> List[PatternMatch]:
         """Detect cross-session patterns."""

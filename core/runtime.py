@@ -1,16 +1,25 @@
-"""Runtime Module."""
+"""Runtime Module: the RAG pipeline's connection to the chat model."""
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
 from .config import ModelConfig
-from .http_factory import make_client
+from .http_factory import is_loopback_url, make_client
+from .llm_text import split_reasoning
 from .network_gate import NetworkGate
+
+log = logging.getLogger(__name__)
+
+# Judge and scoring calls ask for a handful of tokens ("0.7", "YES").  A
+# thinking model spends that whole budget inside <think> and the caller gets
+# "", so reasoning is switched off for answers this short.
+_VERDICT_TOKENS = 256
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a code assistant. Answer the user's question using ONLY "
@@ -57,7 +66,11 @@ class GenerationResult:
 class Runtime:
     """
     Responsible ONLY for talking to the LLM endpoint.
-    Uses vLLM's OpenAI-compatible /v1/chat/completions API.
+
+    Speaks the OpenAI-compatible /chat/completions API, so it works with any
+    server that does (Strata, llama.cpp, LM Studio, vLLM, Ollama's /v1,
+    OpenRouter, OpenAI).  Which server is used comes from ``config``, which
+    ``core.config.apply_provider`` fills from the active provider.
     """
 
     def __init__(
@@ -71,15 +84,88 @@ class Runtime:
         max_context_tokens: int = 8192,
         api_key: str = "",
     ):
-        self.endpoint = config.endpoint.rstrip("/")
+        self.endpoint = (config.endpoint or "").rstrip("/")
+        if not self.endpoint:
+            # A config that never went through a provider.  There is no
+            # built-in server to fall back to (it used to be Ollama on
+            # localhost:11434); say so instead of failing later on a URL
+            # with no host.
+            from .providers import ProviderError
+            raise ProviderError(
+                "No chat model server is configured: the LLM endpoint is "
+                "empty. Load the config with core.config.load_config() or "
+                "call core.config.ensure_provider(config) first; both take "
+                "the server from the active provider (`python main.py "
+                "provider list`)."
+            )
         self.model_name = config.name
-        self._client = make_client(timeout_s=timeout)
+        # Fail fast when nothing is listening, however long generation may take.
+        self._client = make_client(timeout_s=timeout, connect_timeout_s=15.0,
+                                   for_url=self.endpoint)
         self._gate = gate
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self._max_context_tokens = max_context_tokens
-        self._api_key = api_key
+        # An explicit argument wins; otherwise the key the provider supplied.
+        self._api_key = api_key or getattr(config, "api_key", "") or ""
+        self._think: Optional[bool] = getattr(config, "think", None)
+        self._extra_body: Dict[str, Any] = dict(getattr(config, "extra_body", None) or {})
+        self._token_key = "max_tokens"
+        self._dropped: set = set()
+        # Local servers accept (or ignore) the thinking switch; a hosted API
+        # is only sent it when the provider profile sets `think` explicitly.
+        self._local = is_loopback_url(self.endpoint)
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+
+    def _resolve_model(self) -> str:
+        """Turn ``model: auto`` into the id the server is actually serving."""
+        if (self.model_name or "").strip().lower() not in ("", "auto"):
+            return self.model_name
+        url = f"{self.endpoint}/models"
+        if self._gate:
+            self._gate.guard(url)
+        response = self._client.get(url, headers=self._headers())
+        response.raise_for_status()
+        body = response.json()
+        items = body.get("data") if isinstance(body, dict) else body
+        from .providers import pick_model
+        chosen = pick_model([m["id"] for m in (items or [])
+                             if isinstance(m, dict) and m.get("id")])
+        if not chosen:
+            raise ValueError(f"{url} lists no models; set the model name explicitly")
+        log.info("Model auto-selected from %s: %s", self.endpoint, chosen)
+        self.model_name = chosen
+        return chosen
+
+    def _post(self, url: str, payload: Dict[str, Any]) -> httpx.Response:
+        """POST, adapting once to request fields this server does not accept.
+
+        Servers differ on ``max_tokens`` vs ``max_completion_tokens`` and on
+        the Qwen thinking switch; what is learned is remembered so later
+        calls do not pay for the rejected attempt again.
+        """
+        for _ in range(3):
+            response = self._client.post(url, json=payload, headers=self._headers())
+            if response.status_code not in (400, 422):
+                return response
+            try:
+                detail = str(response.json()).lower()
+            except ValueError:
+                detail = (response.text or "").lower()
+            if "max_completion_tokens" in detail and "max_tokens" in payload:
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+                self._token_key = "max_completion_tokens"
+            elif "chat_template_kwargs" in payload and (
+                    "chat_template_kwargs" in detail or "enable_thinking" in detail):
+                payload.pop("chat_template_kwargs")
+                self._dropped.add("chat_template_kwargs")
+            else:
+                return response
+            log.info("%s rejected a request field; retrying adapted", self.endpoint)
+        return response
 
     def generate(
         self,
@@ -97,6 +183,7 @@ class Runtime:
         take precedence over instance defaults.
         """
         prompt = system_prompt or self._system_prompt
+        out_tokens = max_tokens if max_tokens is not None else self._max_tokens
 
         # Enforce context budget (~4 chars/token).
         # Reserve room for: system prompt, question, separators, output tokens.
@@ -104,7 +191,7 @@ class Runtime:
         overhead_tokens = (
             len(prompt) // chars_per_token       # system prompt
             + len(question) // chars_per_token   # user question
-            + self._max_tokens                   # reserved for generation output
+            + out_tokens                         # reserved for generation output
             + 100                                # separators + framing
         )
         budget_tokens = max(0, self._max_context_tokens - overhead_tokens)
@@ -126,7 +213,7 @@ class Runtime:
         context_block = separator.join(trimmed)
 
         payload = {
-            "model": self.model_name,
+            "model": self._resolve_model(),
             "messages": [
                 {"role": "system", "content": prompt},
                 {
@@ -135,24 +222,40 @@ class Runtime:
                 },
             ],
             "temperature": temperature if temperature is not None else self._temperature,
-            "max_tokens": max_tokens if max_tokens is not None else self._max_tokens,
+            self._token_key: out_tokens,
         }
+        think = self._think
+        if out_tokens <= _VERDICT_TOKENS and (think is not None or self._local):
+            think = False
+        if think is not None and "chat_template_kwargs" not in self._dropped:
+            payload["chat_template_kwargs"] = {"enable_thinking": bool(think)}
+        payload.update(self._extra_body)
 
         url = f"{self.endpoint}/chat/completions"
         if self._gate:
             self._gate.guard(url)
-        headers = {}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-        response = self._client.post(url, json=payload, headers=headers)
+        response = self._post(url, payload)
         response.raise_for_status()
 
         try:
             data = response.json()
-            return data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            import logging
-            logging.getLogger(__name__).error(
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+            # Reasoning models put scratch work inline; callers parse, grade
+            # and store this text, so only the answer may leave here.
+            answer, reasoning = split_reasoning(content) if isinstance(content, str) else ("", "")
+            if not answer.strip():
+                hidden = reasoning or choice["message"].get("reasoning_content") or ""
+                if hidden:
+                    log.warning(
+                        "Model returned no answer, only %d characters of "
+                        "reasoning (finish reason: %s). Raise max_tokens or "
+                        "turn thinking off for this provider.",
+                        len(hidden), choice.get("finish_reason"),
+                    )
+            return answer
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            log.error(
                 "Unexpected LLM response structure: %s -- raw keys: %s",
                 exc,
                 list(data.keys()) if isinstance(data, dict) else type(data).__name__,

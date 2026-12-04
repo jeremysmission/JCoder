@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional
+
+from core.llm_text import strip_reasoning
 
 log = logging.getLogger(__name__)
 
@@ -124,23 +128,46 @@ class GoalQueue:
         return [g for g in self._goals if g.status == status]
 
     def _persist(self):
-        """Write all goals to the JSON file."""
+        """Write all goals to the JSON file (atomically).
+
+        The data goes to a temporary file that then replaces the real one, so
+        a crash or a full disk mid-write cannot leave half a file behind.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         data = [asdict(g) for g in self._goals]
-        self._path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp = self._path.with_name(self._path.name + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, self._path)
 
     def _load(self):
-        """Read goals from the JSON file if it exists."""
+        """Read goals from the JSON file if it exists.
+
+        A file that cannot be read is moved aside, not treated as empty: the
+        next ``add()`` rewrites the file, which used to erase every goal.
+        """
         if not self._path.exists():
             self._goals = []
             return
+        known = {f.name for f in fields(Goal)}
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            self._goals = [Goal(**entry) for entry in raw]
+            if not isinstance(raw, list):
+                raise TypeError("goal file is not a JSON list")
+            self._goals = [
+                Goal(**{k: v for k, v in entry.items() if k in known})
+                for entry in raw
+            ]
             log.info("Loaded %d goals from %s", len(self._goals), self._path)
-        except (json.JSONDecodeError, TypeError, KeyError) as exc:
-            log.error("Corrupt goal file %s: %s", self._path, exc)
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
             self._goals = []
+            backup = self._path.with_name(
+                f"{self._path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+            try:
+                os.replace(self._path, backup)
+                log.error("Corrupt goal file %s (%s); kept as %s",
+                          self._path, exc, backup)
+            except OSError:
+                log.error("Corrupt goal file %s: %s", self._path, exc)
 
 
 # -- Self-study engine -----------------------------------------------------
@@ -152,6 +179,39 @@ clear instruction. Return ONLY a JSON array of strings, nothing else.
 
 Goal: {title}
 Description: {description}"""
+
+def _parse_subtasks(text: str) -> List[str]:
+    """Pull the list of subtasks out of a model reply.
+
+    Handles what models actually send: hidden reasoning before the answer, a
+    Markdown code fence around the JSON, a sentence before or after it, or a
+    plain numbered list.  Returns [] when nothing usable is there.
+    """
+    answer = strip_reasoning(text or "")
+    decoder = json.JSONDecoder()
+    start = answer.find("[")
+    while start != -1:
+        try:
+            items, _ = decoder.raw_decode(answer[start:])
+        except ValueError:
+            items = None
+        if isinstance(items, list):
+            texts = [str(i).strip() for i in items
+                     if isinstance(i, (str, int, float)) and str(i).strip()]
+            if texts:
+                return texts
+        start = answer.find("[", start + 1)
+    subtasks = []
+    for line in answer.splitlines():
+        line = line.strip()
+        if (not line or line.startswith("```") or line in ("[", "]")
+                or line.endswith(":")):
+            continue
+        line = line.lstrip("0123456789.-*) ").strip().strip('",').strip()
+        if any(ch.isalpha() for ch in line):
+            subtasks.append(line)
+    return subtasks
+
 
 _STUDY_SUBTASKS = [
     "Search the codebase for files related to: {topic}",
@@ -179,9 +239,16 @@ class StudyEngine:
         self._agent = agent
         self._goals = goals
         self._llm = llm_backend
+        # The goal the agent last ran (a decomposed parent hands its run to
+        # its first subtask), so a caller can file the result under the
+        # task that produced it.
+        self.last_goal: Optional[Goal] = None
 
     def decompose(self, goal: Goal) -> List[str]:
-        """Use the LLM to split a goal into subtasks. Returns descriptions."""
+        """Use the LLM to split a goal into subtasks. Returns descriptions.
+
+        Raises ``ValueError`` when the reply contains no subtasks.
+        """
         prompt = _DECOMPOSE_PROMPT.format(
             title=goal.title, description=goal.description,
         )
@@ -190,17 +257,9 @@ class StudyEngine:
             temperature=0.3,
             max_tokens=1024,
         )
-        try:
-            subtask_texts = json.loads(resp.content)
-            if not isinstance(subtask_texts, list):
-                raise TypeError("LLM did not return a JSON array")
-        except (json.JSONDecodeError, TypeError) as exc:
-            log.warning("Decompose parse failed (%s), using raw split", exc)
-            subtask_texts = [
-                line.strip().lstrip("0123456789.-) ")
-                for line in resp.content.splitlines()
-                if line.strip()
-            ]
+        subtask_texts = _parse_subtasks(getattr(resp, "content", "") or "")
+        if not subtask_texts:
+            raise ValueError("the model returned no subtasks for this goal")
 
         # Create child goals in the queue
         created = []
@@ -251,7 +310,14 @@ class StudyEngine:
 
         # Auto-decompose top-level goals that have no subtasks
         if not goal.subtasks and goal.parent_id is None:
-            self.decompose(goal)
+            try:
+                self.decompose(goal)
+            except Exception as exc:
+                # Otherwise the goal stays "in_progress" for ever and the
+                # caller's loop dies on a model or parsing error.
+                self._goals.fail(goal.id, f"Could not decompose goal: {exc}")
+                log.error("Goal [%s] could not be decomposed: %s", goal.id, exc)
+                return None
             # After decomposition, the parent is done -- subtasks carry the work
             self._goals.complete(
                 goal.id,
@@ -262,6 +328,7 @@ class StudyEngine:
 
         # Execute via the agent
         log.info("Running goal [%s]: %s", goal.id, goal.title)
+        self.last_goal = goal
         try:
             result = self._agent.run(goal.description)
             tokens = result.total_input_tokens + result.total_output_tokens

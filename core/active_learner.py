@@ -40,6 +40,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core import recency as _recency
+from core.learning_recency import RecencyPolicy, describe_time, is_since
+from core.sqlite_owner import ClosingConnection
+
 
 @dataclass
 class LearningCandidate:
@@ -71,6 +75,9 @@ class ActiveLearner:
         db_path: str = "_active_learn/learner.db",
         n_samples: int = 5,
         n_strategies: int = 3,
+        recency_half_life_days: float = _recency.DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = _recency.DEFAULT_STRENGTH,
+        recency_floor: float = _recency.DEFAULT_FLOOR,
     ):
         """
         Args:
@@ -83,6 +90,9 @@ class ActiveLearner:
         self.generate_fn = generate_fn
         self.n_samples = n_samples
         self.n_strategies = n_strategies
+        # How much "what to study next" favours recently scored queries.
+        self.recency = RecencyPolicy(
+            recency_half_life_days, recency_strength, recency_floor)
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
@@ -93,7 +103,7 @@ class ActiveLearner:
         self._strategy_fns.append(fn)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -166,25 +176,38 @@ class ActiveLearner:
         candidates.sort(key=lambda c: c.learning_value, reverse=True)
         return candidates
 
-    def top_learning_opportunities(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Return the highest-value unresolved learning candidates."""
+    def top_learning_opportunities(self, limit: int = 10,
+                                   since: Any = None) -> List[Dict[str, Any]]:
+        """Return the highest-value unresolved learning candidates.
+
+        The learning value is scaled by how recently the query was scored
+        (``self.recency``): what the system struggled with lately comes
+        before an equally valuable old candidate, and a clearly more
+        valuable old one still comes first.  ``since`` (epoch seconds or
+        ISO time) keeps only candidates scored from that time on.
+        """
         with self._connect() as conn:
-            cur = conn.execute(
+            rows = conn.execute(
                 "SELECT query, uncertainty, disagreement, frontier_score, "
-                "learning_value FROM candidates WHERE is_resolved = 0 "
-                "ORDER BY learning_value DESC LIMIT ?",
-                (limit,),
-            )
-            return [
-                {
-                    "query": r[0],
-                    "uncertainty": round(r[1], 3),
-                    "disagreement": round(r[2], 3),
-                    "frontier": round(r[3], 3),
-                    "learning_value": round(r[4], 3),
-                }
-                for r in cur.fetchall()
-            ]
+                "learning_value, scored_at FROM candidates "
+                "WHERE is_resolved = 0 ORDER BY learning_value DESC"
+            ).fetchall()
+        rows = [r for r in rows if is_since(r[5], since)]
+        ranked = self.recency.rerank(
+            rows, score_of=lambda r: r[4] or 0.0, time_of=lambda r: r[5])
+        return [
+            {
+                "query": r[0],
+                "uncertainty": round(r[1] or 0.0, 3),
+                "disagreement": round(r[2] or 0.0, 3),
+                "frontier": round(r[3] or 0.0, 3),
+                "learning_value": round(r[4] or 0.0, 3),
+                "scored_at": r[5],
+                "scored": describe_time(r[5]),
+                "ranking_score": round(score, 4),
+            }
+            for score, r in ranked[:max(0, limit)]
+        ]
 
     def mark_resolved(self, query: str) -> None:
         """Mark a query as resolved (learned from)."""
@@ -218,6 +241,13 @@ class ActiveLearner:
         # Compute entropy of answer distribution
         # Normalize answers to detect meaningful variation
         normalized = [self._normalize_answer(a) for a in answers]
+        # A failed or empty generation is not an answer: counting it made a
+        # dead backend look like perfect agreement (entropy 0 = "certain").
+        usable = [a for a in normalized if a]
+        if len(usable) < len(normalized):
+            if len(usable) < 2:
+                return 0.5, answers  # nothing to compare: unknown
+            normalized = usable
         entropy = self._shannon_entropy(normalized)
 
         return entropy, answers
@@ -244,6 +274,12 @@ class ActiveLearner:
         # Measure disagreement
         answers = list(strategy_answers.values())
         normalized = [self._normalize_answer(a) for a in answers]
+        # Failed strategies did not vote (see _estimate_uncertainty).
+        usable = [a for a in normalized if a]
+        if len(usable) < len(normalized):
+            if len(usable) < 2:
+                return 0.5, strategy_answers
+            normalized = usable
         disagreement = self._shannon_entropy(normalized)
 
         return disagreement, strategy_answers
@@ -277,8 +313,8 @@ class ActiveLearner:
             p = count / total
             if p > 0:
                 entropy -= p * math.log2(p)
-        # Normalize by max possible entropy
-        max_entropy = math.log2(n_unique)
+        # Normalize by max possible entropy (every sample different)
+        max_entropy = math.log2(total)
         return entropy / max_entropy if max_entropy > 0 else 0.0
 
     def _persist_candidate(self, cand: LearningCandidate) -> None:

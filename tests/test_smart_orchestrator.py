@@ -51,6 +51,10 @@ def _mock_telemetry():
     return t
 
 
+def _mock_feedback_router():
+    return MagicMock()
+
+
 def _sample_chunks(n=3):
     return [
         {"id": f"chunk_{i}", "content": f"def func_{i}(): pass", "source_path": f"src/f{i}.py"}
@@ -93,9 +97,11 @@ class TestConstruction:
             runtime=_mock_runtime(),
         )
         assert so.confidence_gate == 0.2
+        assert so.low_score_threshold == 0.15
         assert so.telemetry is None
         assert so.reflection is None
         assert so.corrective is None
+        assert so.feedback_router is None
 
     def test_with_all_modules(self):
         so = SmartOrchestrator(
@@ -105,11 +111,15 @@ class TestConstruction:
             reflection=_mock_reflection(),
             corrective=_mock_corrective(),
             confidence_gate=0.3,
+            low_score_threshold=0.05,
+            feedback_router=_mock_feedback_router(),
         )
         assert so.confidence_gate == 0.3
+        assert so.low_score_threshold == 0.05
         assert so.telemetry is not None
         assert so.reflection is not None
         assert so.corrective is not None
+        assert so.feedback_router is not None
 
 
 # ---------------------------------------------------------------------------
@@ -263,3 +273,53 @@ class TestTelemetry:
         )
         result = so.answer("test")
         assert result.answer == "answer"
+
+
+class TestFeedbackRouting:
+
+    def test_feedback_router_receives_outcome(self):
+        chunks = _sample_chunks()
+        router = _mock_feedback_router()
+        so = SmartOrchestrator(
+            retriever=_mock_retriever(chunks),
+            runtime=_mock_runtime("def solve():\n    return 42\n"),
+            feedback_router=router,
+        )
+        so.answer("test question")
+        router.route.assert_called_once()
+        outcome = router.route.call_args[0][0]
+        assert outcome.query == "test question"
+        assert outcome.source == "smart_orchestrator"
+        assert outcome.category == "standard"
+        assert outcome.context_chunks == 3
+        assert sorted(outcome.metadata["source_files"]) == sorted(
+            ["src/f0.py", "src/f1.py", "src/f2.py"]
+        )
+
+    def test_feedback_router_used_for_open_knowledge_fallback(self):
+        router = _mock_feedback_router()
+        so = SmartOrchestrator(
+            retriever=_mock_retriever([]),
+            runtime=_mock_runtime("General answer"),
+            open_knowledge_fallback=True,
+            feedback_router=router,
+        )
+        so.answer("general question")
+        router.route.assert_called_once()
+        outcome = router.route.call_args[0][0]
+        assert outcome.category == "open_knowledge_fallback"
+        assert outcome.context_chunks == 0
+
+    def test_feedback_router_failure_isolated(self, caplog):
+        chunks = _sample_chunks()
+        router = _mock_feedback_router()
+        router.route.side_effect = RuntimeError("router down")
+        so = SmartOrchestrator(
+            retriever=_mock_retriever(chunks),
+            runtime=_mock_runtime("answer"),
+            feedback_router=router,
+        )
+        with caplog.at_level(logging.WARNING, logger="core.smart_orchestrator"):
+            result = so.answer("test")
+        assert isinstance(result, SmartAnswerResult)
+        assert any("Feedback routing failed" in rec.message for rec in caplog.records)

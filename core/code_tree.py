@@ -357,7 +357,13 @@ class CodeTreeSearch:
             try:
                 node.code = self.generate_fn(problem, strategy)
             except Exception as e:
-                node.code = f"# Generation failed: {e}"
+                # A failed generation is not a candidate: scoring the
+                # error text would let it be refined and even selected.
+                node.code = ""
+                node.feedback = f"Generation failed: {e}"
+                node.status = NodeStatus.PRUNED
+                node.generation_ms = (time.monotonic() - gen_t0) * 1000
+                continue
             node.generation_ms = (time.monotonic() - gen_t0) * 1000
             self._evaluate_node(node, problem)
 
@@ -394,7 +400,11 @@ class CodeTreeSearch:
                 try:
                     child.code = self.generate_fn(problem, refined)
                 except Exception as e:
-                    child.code = f"# Generation failed: {e}"
+                    child.code = ""
+                    child.feedback = f"Generation failed: {e}"
+                    child.status = NodeStatus.PRUNED
+                    child.generation_ms = (time.monotonic() - gen_t0) * 1000
+                    continue
                 child.generation_ms = (time.monotonic() - gen_t0) * 1000
                 self._evaluate_node(child, problem)
 

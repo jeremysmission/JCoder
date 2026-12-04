@@ -14,12 +14,27 @@ disconfirming evidence. This module automates that.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
+from core.llm_text import strip_reasoning
 from core.runtime import Runtime
 
 log = logging.getLogger(__name__)
+
+# List markers a model puts in front of a "one per line" answer.
+_LIST_MARK_RE = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
+
+
+def _answer_lines(raw: str) -> List[str]:
+    """Non-empty answer lines without reasoning, list markers or quotes."""
+    lines = []
+    for ln in strip_reasoning(raw).strip().splitlines():
+        ln = _LIST_MARK_RE.sub("", ln.strip()).strip().strip('"\'`').strip()
+        if ln:
+            lines.append(ln)
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -155,9 +170,10 @@ class DevilsAdvocate:
                 temperature=0.3,
                 max_tokens=256,
             )
-            lines = [
-                ln.strip() for ln in raw.strip().splitlines() if ln.strip()
-            ]
+            lines = _answer_lines(raw)
+            if not lines:
+                # Empty reply: do not silently skip the whole challenge.
+                return self._counter_queries_heuristic(claim, max_n)
             return lines[:max_n]
         except Exception:
             log.warning("LLM counter-query generation failed, using heuristic", exc_info=True)
@@ -246,10 +262,7 @@ class DevilsAdvocate:
                 temperature=0.3,
                 max_tokens=256,
             )
-            lines = [
-                ln.strip() for ln in raw.strip().splitlines() if ln.strip()
-            ]
-            return lines[:3]
+            return _answer_lines(raw)[:3]
         except Exception:
             log.warning("Blind spot identification failed", exc_info=True)
             return []

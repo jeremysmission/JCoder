@@ -58,11 +58,25 @@ class TestLoadCodeChunks:
 
 class TestRunDryRun:
 
-    def test_dry_run_returns_config(self):
+    def test_dry_run_returns_config(self, tmp_path):
+        # Hermetic: a tmp index with the real JCoder schema, not data/indexes.
         from scripts.adversarial_training import run_adversarial_training
-        result = run_adversarial_training(dry_run=True)
+        db = tmp_path / "unit.fts5.db"
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "CREATE VIRTUAL TABLE chunks USING fts5(search_content, source_path, chunk_id)")
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO chunks VALUES (?, ?, ?)",
+                (f"def func_{i}(value):\n    return value + {i}\n" * 4,
+                 f"pkg/mod_{i}.py", f"c{i}"),
+            )
+        conn.commit()
+        conn.close()
+
+        result = run_adversarial_training(dry_run=True, index_dir=str(tmp_path))
         assert result["dry_run"] is True
-        assert "chunks" in result
+        assert result["chunks"] == 3
 
 
 class TestFeedFailures:

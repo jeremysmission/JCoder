@@ -18,11 +18,54 @@ import logging
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from core.llm_text import strip_reasoning
+from core.recency import (
+    DEFAULT_FLOOR,
+    DEFAULT_HALF_LIFE_DAYS,
+    DEFAULT_STRENGTH,
+    parse_timestamp,
+    rerank_by_recency,
+)
 from core.runtime import Runtime
 
 logger = logging.getLogger(__name__)
+
+
+def _theme_key(text: Any) -> str:
+    """Comparison key for a theme: case, punctuation and markup ignored."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split())
+
+
+# When a source was published.  ("digested_at" is when it was read, which is
+# the same for every paper of a sprint and says nothing about its age.)
+_DATE_KEYS = ("published", "published_at", "date", "updated", "year")
+
+
+def _paper_time(paper: Dict) -> Optional[float]:
+    """Publication time of a paper as epoch seconds, or None if unknown."""
+    for key in _DATE_KEYS:
+        value = paper.get(key)
+        if value in (None, ""):
+            continue
+        if re.fullmatch(r"\d{4}", str(value).strip()):
+            # A bare year; parse_timestamp would read 2023 as an epoch.
+            try:
+                return datetime(int(value), 1, 1, tzinfo=timezone.utc).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+        ts = parse_timestamp(value)
+        if ts is not None:
+            return ts
+    return None
+
+
+def _day(ts: Optional[float]) -> str:
+    if not ts:
+        return "undated"
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 # ---------------------------------------------------------------------------
@@ -36,6 +79,7 @@ class SynthesisCell:
     position: str       # what this source says about this theme
     sentiment: str      # "supports" | "contradicts" | "neutral" | "silent"
     evidence_strength: float  # 0.0-1.0
+    source_time: Optional[float] = None  # publication time (epoch), if known
 
 
 @dataclass
@@ -45,6 +89,9 @@ class ThemeRow:
     cells: List[SynthesisCell]
     consensus: str           # "strong_agreement" | "mixed" | "contradicted"
     contradiction_flag: bool
+    # Contradicted themes only: the position that leads once evidence
+    # strength is blended with how recent the source is.
+    leading_position: str = ""
 
 
 @dataclass
@@ -137,8 +184,19 @@ class SynthesisMatrix:
     Without a Runtime: falls back to keyword heuristics (no LLM needed).
     """
 
-    def __init__(self, runtime: Optional[Runtime] = None):
+    def __init__(
+        self,
+        runtime: Optional[Runtime] = None,
+        recency_half_life_days: float = DEFAULT_HALF_LIFE_DAYS,
+        recency_strength: float = DEFAULT_STRENGTH,
+        recency_floor: float = DEFAULT_FLOOR,
+    ):
         self._runtime = runtime
+        # Where sources contradict each other, newer ones lean forward
+        # (core.recency.blend on evidence strength; strength 0 = off).
+        self.recency_half_life_days = recency_half_life_days
+        self.recency_strength = recency_strength
+        self.recency_floor = recency_floor
 
     # ------------------------------------------------------------------
     # Public API
@@ -148,6 +206,7 @@ class SynthesisMatrix:
         self,
         digested_papers: List[Dict],
         query: str,
+        max_themes: int = 8,
     ) -> MatrixReport:
         """
         Build a full synthesis matrix from digested papers.
@@ -167,13 +226,20 @@ class SynthesisMatrix:
             )
 
         # Step 1: extract themes
-        themes = self._extract_themes(digested_papers, query)
+        themes = self._extract_themes(digested_papers, query, max_themes)
 
         # Step 2: classify positions per source per theme
         rows = self._classify_positions(digested_papers, themes)
+        times = {
+            _theme_key(p.get("title", "unknown")): _paper_time(p)
+            for p in digested_papers
+        }
+        for row in rows:
+            for cell in row.cells:
+                cell.source_time = times.get(_theme_key(cell.source_title))
 
         # Step 3: detect contradictions / consensus
-        rows = self._detect_contradictions(rows)
+        rows = self._rank_conflicts(self._detect_contradictions(rows))
 
         # Step 4: aggregate counts
         strong = sum(1 for r in rows if r.consensus == "strong_agreement")
@@ -201,9 +267,18 @@ class SynthesisMatrix:
 
         # Collect unique source titles in order
         sources = self._ordered_sources(report)
+        dated: Dict[str, float] = {}
+        if self.recency_strength > 0:
+            for row in report.themes:
+                for cell in row.cells:
+                    if cell.source_time:
+                        dated.setdefault(cell.source_title, cell.source_time)
 
-        # Header
-        header = "| Theme | " + " | ".join(sources) + " |"
+        # Header (a dated source shows its date: which one is newer matters
+        # when two of them disagree)
+        header = "| Theme | " + " | ".join(
+            f"{s} ({_day(dated[s])})" if s in dated else s for s in sources
+        ) + " |"
         sep = "|" + "---|" * (len(sources) + 1)
 
         # Rows
@@ -227,8 +302,13 @@ class SynthesisMatrix:
             f"Contradictions: {report.contradictions} | "
             f"Gaps: {report.gaps}"
         )
+        leading = [
+            f"Leading on '{row.theme}': {row.leading_position}"
+            for row in report.themes
+            if row.leading_position and self.recency_strength > 0
+        ]
 
-        return "\n".join([header, sep] + body_lines + ["", summary])
+        return "\n".join([header, sep] + body_lines + ["", summary] + leading)
 
     def to_dict(self, report: MatrixReport) -> Dict[str, Any]:
         """Serialize a MatrixReport to a plain dict for JSON output."""
@@ -277,11 +357,17 @@ class SynthesisMatrix:
             temperature=0.0,
             max_tokens=256,
         )
-        themes = [
-            line.strip().lstrip("0123456789.-) ")
-            for line in raw.strip().splitlines()
-            if line.strip()
-        ]
+        themes = []
+        for line in strip_reasoning(raw).strip().splitlines():
+            # Drop the list marker ("1.", "2)", "-", "*") and markdown
+            # emphasis, but keep a digit that belongs to the theme ("3D ...").
+            theme = re.sub(r"^\s*(?:\d+[.)]|[-*•]+(?!\w))\s*", "", line)
+            theme = theme.strip().strip("*`#_ ").strip()
+            if theme:
+                themes.append(theme)
+        if not themes:
+            # Empty reply (e.g. the token budget went to reasoning).
+            raise ValueError("LLM returned no themes")
         return themes[:max_themes]
 
     def _extract_themes_heuristic(
@@ -341,7 +427,12 @@ class SynthesisMatrix:
             max_tokens=2048,
         )
         entries = self._parse_classify_json(raw)
-        return self._entries_to_rows(entries, themes)
+        rows = self._entries_to_rows(entries, themes)
+        if themes and not any(row.cells for row in rows):
+            # Nothing usable came back; an all-empty matrix would read as
+            # "no agreements, no contradictions". Let the caller fall back.
+            raise ValueError("LLM classification produced no usable entries")
+        return rows
 
     def _classify_positions_heuristic(
         self,
@@ -413,19 +504,58 @@ class SynthesisMatrix:
 
         return rows
 
+    def _rank_conflicts(self, rows: List[ThemeRow]) -> List[ThemeRow]:
+        """Order the cells of each contradicted theme: strongest evidence
+        first, with newer sources leaning forward, and name the leader.
+
+        A recency bias, not a rule that the newest wins: an old source with
+        clearly stronger evidence still leads.  Themes without a dated
+        source, and everything when recency_strength is 0, are left alone.
+        """
+        if self.recency_strength <= 0:
+            return rows
+        for row in rows:
+            if not row.contradiction_flag or not any(
+                    c.source_time for c in row.cells):
+                continue
+            ranked = rerank_by_recency(
+                row.cells,
+                score_of=lambda c: c.evidence_strength,
+                time_of=lambda c: c.source_time,
+                half_life_days=self.recency_half_life_days,
+                strength=self.recency_strength,
+                floor=self.recency_floor,
+            )
+            row.cells = [cell for _score, cell in ranked]
+            lead = next((c for c in row.cells
+                         if c.sentiment in ("supports", "contradicts")), None)
+            if lead is not None:
+                row.leading_position = (
+                    f"{lead.source_title} ({_day(lead.source_time)}): "
+                    f"{lead.sentiment} - {lead.position}"
+                )
+        return rows
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     @staticmethod
     def _count_gaps(rows: List[ThemeRow], total_sources: int) -> int:
-        """A theme is a 'gap' when more than half the sources are silent."""
+        """A theme is a 'gap' when more than half the sources are silent.
+
+        A source with no cell at all is silent too: the LLM path only
+        returns the pairs it has something to say about, so counting
+        explicit "silent" cells alone never found a gap there.
+        """
         if total_sources == 0:
             return 0
         threshold = total_sources / 2.0
         return sum(
             1 for row in rows
-            if sum(1 for c in row.cells if c.sentiment == "silent") > threshold
+            if total_sources - len({
+                c.source_title for c in row.cells if c.sentiment != "silent"
+            }) > threshold
         )
 
     @staticmethod
@@ -476,17 +606,43 @@ class SynthesisMatrix:
     @staticmethod
     def _parse_classify_json(raw: str) -> List[Dict]:
         """Parse the LLM's JSON array response, tolerating minor formatting."""
-        # Strip markdown code fences if present
-        cleaned = re.sub(r"```json\s*", "", raw)
+        # Strip reasoning and markdown code fences if present
+        cleaned = strip_reasoning(raw) if isinstance(raw, str) else raw
+        cleaned = re.sub(r"```json\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"```\s*", "", cleaned)
         cleaned = cleaned.strip()
-        try:
-            entries = json.loads(cleaned)
+        # The whole reply first, then the outermost [...] inside any prose.
+        candidates = [cleaned]
+        bracketed = re.search(r"\[.*\]", cleaned, re.DOTALL)
+        if bracketed and bracketed.group(0) != cleaned:
+            candidates.append(bracketed.group(0))
+        for candidate in candidates:
+            try:
+                entries = json.loads(candidate)
+            except json.JSONDecodeError:
+                logger.debug("Failed to parse LLM JSON for position entries", exc_info=True)
+                continue
+            if isinstance(entries, dict):
+                # {"results": [...]} style wrapper
+                entries = next(
+                    (v for v in entries.values() if isinstance(v, list)), None)
             if isinstance(entries, list):
                 return entries
-        except json.JSONDecodeError:
-            logger.debug("Failed to parse LLM JSON for position entries", exc_info=True)
-        return []
+        # A reply cut off by the token limit is not valid JSON as a whole,
+        # but the objects before the cut are: keep those.
+        decoder = json.JSONDecoder()
+        entries = []
+        pos = cleaned.find("{")
+        while pos != -1:
+            try:
+                obj, end = decoder.raw_decode(cleaned, pos)
+            except json.JSONDecodeError:
+                pos = cleaned.find("{", pos + 1)
+                continue
+            if isinstance(obj, dict):
+                entries.append(obj)
+            pos = cleaned.find("{", end)
+        return entries
 
     @staticmethod
     def _entries_to_rows(
@@ -495,10 +651,20 @@ class SynthesisMatrix:
     ) -> List[ThemeRow]:
         """Group parsed LLM entries into ThemeRows."""
         theme_map: Dict[str, List[SynthesisCell]] = {t: [] for t in themes}
+        # The model rarely echoes a theme byte-for-byte ("**Retrieval**",
+        # "retrieval."), so fall back to a normalised comparison.
+        by_key: Dict[str, str] = {}
+        for t in themes:
+            by_key.setdefault(_theme_key(t), t)
         for entry in entries:
-            theme = entry.get("theme", "")
-            if theme not in theme_map:
+            if not isinstance(entry, dict):
                 continue
+            theme = entry.get("theme", "")
+            if not isinstance(theme, str) or theme not in theme_map:
+                key = _theme_key(theme)
+                theme = by_key.get(key) if key else None
+                if theme is None:
+                    continue
             sentiment = entry.get("sentiment", "neutral")
             if sentiment not in _VALID_SENTIMENTS:
                 sentiment = "neutral"
@@ -506,9 +672,13 @@ class SynthesisMatrix:
             if not isinstance(strength, (int, float)):
                 strength = 0.5
             strength = max(0.0, min(1.0, float(strength)))
+            # The table joins and slices these: they must be text.
+            position = entry.get("position") or ""
+            if isinstance(position, list):
+                position = "; ".join(str(p) for p in position)
             theme_map[theme].append(SynthesisCell(
-                source_title=entry.get("source", "unknown"),
-                position=entry.get("position", ""),
+                source_title=str(entry.get("source") or "unknown"),
+                position=str(position),
                 sentiment=sentiment,
                 evidence_strength=strength,
             ))

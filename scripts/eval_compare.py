@@ -1,10 +1,12 @@
 """Compare two eval result sets and generate an A/B report.
 
-Usage:
-    cd C:\\Users\\jerem\\JCoder
+Usage (from the repo root):
     python scripts/eval_compare.py \\
         --baseline evaluation/results_local/eval_results.json \\
         --candidate evaluation/results_api_gpt-4_1-mini/eval_results.json
+
+Each result row carries "scorer_version" (a row without it is version 1).
+The report says which versions it compared and warns when they differ.
 """
 from __future__ import annotations
 
@@ -26,6 +28,17 @@ def _load_results(path: str) -> dict[str, dict]:
     """Load eval results keyed by question_id."""
     with open(path, "r", encoding="utf-8") as f:
         return {r["question_id"]: r for r in json.load(f)}
+
+
+def _scorer_versions(results: dict[str, dict]) -> list[int]:
+    """Scorer versions of the rows; a row without the key is version 1."""
+    versions = set()
+    for row in results.values():
+        try:
+            versions.add(int(row.get("scorer_version") or 1))
+        except (TypeError, ValueError):
+            versions.add(1)
+    return sorted(versions)
 
 
 def _cat_stats(results: dict[str, dict]) -> dict[str, dict]:
@@ -87,11 +100,25 @@ def compare(baseline_path: str, candidate_path: str, output_path: str = "") -> s
         cat_gaps.append((cat, b_info, c_info, gap))
     cat_gaps.sort(key=lambda x: -x[3])  # biggest improvement first
 
+    # Scores of different scorer versions share a scale but not a meaning.
+    b_versions = ", ".join(str(v) for v in _scorer_versions(base)) or "-"
+    c_versions = ", ".join(str(v) for v in _scorer_versions(cand)) or "-"
+    version_warning = []
+    if b_versions != c_versions or "," in b_versions:
+        version_warning = [
+            "",
+            "**Warning: these results were not all scored by the same scorer "
+            "version; the deltas below mix scorer changes with model changes. "
+            "Re-score both sides with one scorer before drawing conclusions.**",
+        ]
+
     # Build report
     lines = [
         "# Eval A/B Comparison Report", "",
         f"Baseline: `{Path(baseline_path).parent.name}` ({len(base)} questions)",
         f"Candidate: `{Path(candidate_path).parent.name}` ({len(cand)} questions)",
+        f"Scorer version: baseline {b_versions}, candidate {c_versions}",
+        *version_warning,
         "",
         "## Overall", "",
         "| Metric | Baseline | Candidate | Delta |",

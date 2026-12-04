@@ -4,14 +4,123 @@ Scores agent answers against expected criteria using deterministic
 regex-based keyword matching. No LLM judge -- fully reproducible.
 Works without a live agent (validation mode).
 Results saved incrementally for crash-safety and resumability.
+
+Scorer version 2 (SCORER_VERSION).  Scale, weights, subscore names and the
+0.5 pass mark are those of version 1; four defects were removed:
+
+* the answer is scored without its reasoning (``<think>...</think>``), so
+  keywords a model only thought about earn nothing;
+* a blank answer scores 0 on every subscore (it used to get full marks on
+  ``has_imports`` / ``has_correct_api`` whenever the question expected none);
+* the Python block for ``is_runnable`` is found by its opening fence, so the
+  closing fence of a non-Python block is no longer read as the opening of a
+  Python one (which made the prose between two blocks the "code");
+* ``cites_source`` needs a URL, or outside code blocks a file name with a
+  source or document extension; it used to accept any ``word.ext``
+  (``os.path``, ``self.x``, ``e.g``), i.e. nearly every answer.
+
+Version 2 scores are therefore equal to or lower than version 1 scores for
+the same answer, except where the fence fix finds valid Python that
+version 1 missed.  Do not compare averages across versions: re-score the
+stored answers (score_answer needs no model).
 """
 import ast
 import json
 import re
+import sys
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from core.llm_text import strip_reasoning
+
+# Written into every new result row as "scorer_version".  A stored row
+# without that key was scored before the key existed: it is version 1.
+SCORER_VERSION = 2
+
+
+def stored_scorer_version(row: Any) -> int:
+    """Scorer version of one stored result row (no key: version 1)."""
+    try:
+        return int(row.get("scorer_version") or 1)
+    except (AttributeError, TypeError, ValueError):
+        return 1
+
+
+def scorer_versions(rows: Any) -> List[int]:
+    """The scorer versions found in stored result rows, ascending."""
+    return sorted({stored_scorer_version(row) for row in rows})
+
+
+def scorer_version_note(rows: Any) -> str:
+    """A warning when stored rows were not scored by the current scorer.
+
+    Empty when there is nothing to say.  Scores of different scorer
+    versions are on the same scale but are not directly comparable.
+    """
+    old = [v for v in scorer_versions(rows) if v != SCORER_VERSION]
+    if not old:
+        return ""
+    return (f"[WARN] Stored results were scored by scorer version "
+            f"{', '.join(str(v) for v in old)}; new answers are scored by version "
+            f"{SCORER_VERSION}. Their scores are not directly comparable "
+            f"(use --no-resume or a new output folder for one version throughout).")
+
+# A fenced block opens with a fence at the start of a line, which carries
+# the language, and closes with a fence on a line of its own.
+_FENCE_OPEN_RE = re.compile(r"^([ \t]*)```([A-Za-z0-9_+#.-]*)[ \t]*\r?\n", re.MULTILINE)
+_FENCE_CLOSE_RE = re.compile(r"^([ \t]*)```[ \t]*\r?$", re.MULTILINE)
+_PYTHON_TAGS = ("python", "py", "python3")
+_URL_RE = re.compile(r"https?://\S")
+_SOURCE_EXTENSIONS = (
+    "py", "pyi", "ipynb", "md", "rst", "txt", "json", "jsonl", "yaml", "yml",
+    "toml", "ini", "js", "ts", "tsx", "jsx", "html", "sh", "bat", "ps1", "sql",
+    "java", "go", "rs", "cpp", "hpp", "cs", "rb", "php", "xml", "csv", "pdf",
+)
+# utils.py, src/utils/reader.py, README.md, C:\repo\a.py -- not os.path,
+# self.x, 3.14, e.g. or response.json().
+_FILE_RE = re.compile(
+    r"(?<![\w.])(?:[\w.-]+[/\\])*[\w-][\w.-]*\.(?:%s)\b(?![\w(])"
+    % "|".join(_SOURCE_EXTENSIONS),
+    re.IGNORECASE,
+)
+_SUBSCORES = ("has_code", "has_correct_api", "has_imports", "is_runnable", "cites_source")
+
+
+def fenced_blocks(text: str) -> List[tuple]:
+    """``(language, body, start, end)`` for each fenced block of ``text``.
+
+    The closing fence is the next fence line indented no deeper than the
+    opening one (three columns of slack, as in Markdown), so a fence quoted
+    inside the code -- a prompt template in a docstring -- does not end the
+    block.  Without such a line the first later fence closes it, as before.
+    """
+    blocks: List[tuple] = []
+    pos = 0
+    while True:
+        opening = _FENCE_OPEN_RE.search(text, pos)
+        if opening is None:
+            break
+        body_start = opening.end()
+        indent = len(opening.group(1).expandtabs(4))
+        end = nxt = -1
+        for closing in _FENCE_CLOSE_RE.finditer(text, body_start):
+            if len(closing.group(1).expandtabs(4)) <= indent + 3:
+                end, nxt = closing.start(), closing.end()
+                break
+        if end < 0:
+            end = text.find("```", body_start)
+            if end < 0:
+                break  # never closed: not a block
+            nxt = end + 3
+        blocks.append((opening.group(2), text[body_start:end], opening.start(), nxt))
+        pos = nxt
+    return blocks
 
 
 @dataclass
@@ -24,6 +133,21 @@ class EvalResult:
     elapsed_s: float
     tokens_used: int
     passed: bool          # score >= 0.5
+    # The scorer that produced score/subscores; new rows get the current one.
+    scorer_version: int = SCORER_VERSION
+
+    @classmethod
+    def from_stored(cls, row: Dict[str, Any]) -> "EvalResult":
+        """A result read back from eval_results.json.
+
+        A row without "scorer_version" is version 1 (not the current
+        version, which the field default would give it); keys this class
+        does not know are ignored.
+        """
+        known = {f.name for f in fields(cls)}
+        data = {k: v for k, v in row.items() if k in known}
+        data["scorer_version"] = stored_scorer_version(row)
+        return cls(**data)
 
 
 class AgentEvalRunner:
@@ -69,8 +193,14 @@ class AgentEvalRunner:
 
     @staticmethod
     def _extract_python(text: str) -> str:
-        m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.DOTALL)
-        return m.group(1).strip() if m else ""
+        """The first block tagged python/py, else the first untagged block."""
+        untagged = ""
+        for lang, body, _start, _end in fenced_blocks(text):
+            if lang.lower() in _PYTHON_TAGS:
+                return body.strip()
+            if not lang and not untagged:
+                untagged = body.strip()
+        return untagged
 
     @staticmethod
     def _is_valid_python(code: str) -> bool:
@@ -84,14 +214,28 @@ class AgentEvalRunner:
 
     @staticmethod
     def _cites_source(text: str) -> bool:
-        return bool(re.search(r"https?://", text) or
-                     re.search(r"[a-zA-Z0-9_/\\]+\.\w{1,5}", text))
+        """A URL anywhere, or a source/document file name outside code blocks."""
+        if _URL_RE.search(text):
+            return True
+        prose, pos = [], 0
+        for _lang, _body, start, end in fenced_blocks(text):
+            prose.append(text[pos:start])
+            pos = end
+        prose.append(text[pos:])
+        return bool(_FILE_RE.search("\n".join(prose)))
 
     def score_answer(self, question: Dict, answer: str) -> Dict[str, float]:
         """Score an answer against expected criteria. Returns subscores + weighted_total."""
         weights = question.get("scoring", {})
         keywords = question.get("expected_keywords", [])
         imports = question.get("expected_imports", [])
+        # Score what the reader sees, not the model's reasoning.
+        answer = strip_reasoning(answer or "")
+        if not answer.strip():
+            # Nothing was answered: "no imports expected" must not earn marks.
+            blank: Dict[str, float] = {k: 0.0 for k in _SUBSCORES}
+            blank["weighted_total"] = 0.0
+            return blank
         code = self._extract_python(answer)
         has_block = self._has_code_block(answer)
 
@@ -146,11 +290,15 @@ class AgentEvalRunner:
             qs = qs[:max_questions]
         results: List[EvalResult] = []
         total = len(qs)
+        if resume and self._completed:
+            note = scorer_version_note(self._completed.values())
+            if note:
+                print(note)
         for idx, q in enumerate(qs, 1):
             qid = q["id"]
             if resume and qid in self._completed:
                 prev = self._completed[qid]
-                results.append(EvalResult(**prev))
+                results.append(EvalResult.from_stored(prev))
                 print(f"  [{idx}/{total}] {qid}: RESUMED (score={prev['score']:.2f})")
                 continue
             print(f"  [{idx}/{total}] {qid}: running...", end="", flush=True)

@@ -1,0 +1,257 @@
+[
+  {
+    "question_id": "py_001",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "You can use `pathlib.Path.rglob()` to recursively search for files matching a pattern. Here's a complete example:\n\n```python\nfrom pathlib import Path\n\n# Define the root directory to search\nroot_dir = Path('/path/to/your/directory')\n\n# Recursively find all .py files\npy_files = [p for p in root_dir.rglob('*.py') if p.is_file()]\n\nfor file in py_files:\n    print(file)\n```\n\n**Key notes:**\n- `rglob('*.py')` recursively searches all subdirectories for matches.\n- It returns a generator of `Path` objects. The list comprehension with `p.is_file()` ensures only actual files are included (excluding directories that might coincidentally end in `.py`).\n- If you prefer lazy evaluation to save memory, iterate directly over `root_dir.rglob('*.py')` without wrapping it in a list.\n\n**Source:** [Python `pathlib` documentation \u2013 `Path.rglob()`](https://docs.python.org/3/library/pathlib.html#pathlib.Path.rglob)",
+    "elapsed_s": 43.526,
+    "tokens_used": 1410,
+    "passed": true
+  },
+  {
+    "question_id": "py_002",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a concise, production-ready approach:\n\n```python\nfrom collections import Counter\nimport re\n\ndef count_word_frequencies(filepath):\n    with open(filepath, 'r', encoding='utf-8') as f:\n        text = f.read()\n    \n    # Normalize case and extract words (ignores punctuation & numbers)\n    words = re.findall(r'\\b[a-z]+\\b', text.lower())\n    return Counter(words)\n\n# Example usage:\ncounts = count_word_frequencies('sample.txt')\nprint(counts.most_common(5))  # Returns list of (word, count) tuples\n```\n\n### Key Notes:\n- **Case & Punctuation**: `text.lower()` ensures case-insensitivity. `re.findall(r'\\b[a-z]+\\b', ...)` strips punctuation and isolates pure alphabetic words.\n- **`Counter` Behavior**: Accepts any iterable. It builds a dictionary-like object where keys are words and values are frequencies.\n- **Accessing Results**: Use `.most_common(n)` for top `n` words, or iterate directly: `for word, freq in counts.items(): ...`\n\n\ud83d\udcd6 **Sources**: \n- [Python `collections.Counter` Docs](https://docs.python.org/3/library/collections.html#collections.Counter)\n- [Python `re` Module Docs](https://docs.python.org/3/library/re.html)",
+    "elapsed_s": 48.754,
+    "tokens_used": 1591,
+    "passed": true
+  },
+  {
+    "question_id": "py_003",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "```python\nfrom itertools import chain\n\nnested_list = [[1, 2], [3, 4], [5, 6, 7]]\nflattened_list = list(chain.from_iterable(nested_list))\n\nprint(flattened_list)  # Output: [1, 2, 3, 4, 5, 6, 7]\n```\n\n`chain.from_iterable()` accepts an iterable of iterables and returns a single iterator that yields elements from each sub-iterable sequentially. Wrap the result with `list()` to materialize it into a flat list.\n\n**Source:** Python Standard Library Documentation \u2013 `itertools.chain.from_iterable()`  \nhttps://docs.python.org/3/library/itertools.html#itertools.chain.from_iterable",
+    "elapsed_s": 33.323,
+    "tokens_used": 1076,
+    "passed": true
+  },
+  {
+    "question_id": "py_004",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a complete, minimal async TCP echo server using Python's `asyncio` high-level API:\n\n```python\nimport asyncio\n\nasync def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):\n    addr = writer.get_extra_info('peername')\n    print(f\"Connected: {addr}\")\n    try:\n        while True:\n            data = await reader.read(1024)\n            if not data:\n                break\n            writer.write(data)\n            await writer.drain()\n    except ConnectionResetError:\n        print(f\"Connection reset by {addr}\")\n    finally:\n        writer.close()\n        await writer.wait_closed()\n        print(f\"Disconnected: {addr}\")\n\nasync def main():\n    server = await asyncio.start_server(handle_client, '127.0.0.1', 8888)\n    print(f\"Serving on 127.0.0.1:8888\")\n    async with server:\n        await server.serve_forever()\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```\n\n### Key Details\n- **Concurrency**: `asyncio.start_server` automatically schedules a new coroutine task for each accepted connection. The event loop interleaves I/O operations, allowing multiple clients to be handled concurrently without threads.\n- `await reader.read(1024)` and `writer.write()` are non-blocking. `await writer.drain()` ensures the output buffer is flushed before the coroutine yields control.\n- The `async with server:` context manager ensures graceful shutdown (closes sockets and waits for pending tasks) when interrupted with `Ctrl+C`.\n\n### Quick Test\n```bash\n# Terminal 1: Start server\npython server.py\n\n# Terminal 2 & 3: Connect multiple clients\nnc localhost 8888\n```\n\n**Reference**: Python Official Documentation \u2013 `asyncio` Stream API: https://docs.python.org/3/library/asyncio-stream.html",
+    "elapsed_s": 75.562,
+    "tokens_used": 2515,
+    "passed": true
+  },
+  {
+    "question_id": "py_005",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "To read and write JSON files in Python, use the built-in `json` module. Always pair it with a context manager (`with open(...)`) for safe file handling.\n\n### \ud83d\udd39 Reading a JSON File\n```python\nimport json\n\nwith open('data.json', 'r', encoding='utf-8') as f:\n    data = json.load(f)  # Parses JSON into a Python dict, list, etc.\n\nprint(data)\n```\n\n### \ud83d\udd39 Writing a JSON File\n```python\nimport json\n\ndata = {\n    \"name\": \"Alice\",\n    \"age\": 30,\n    \"hobbies\": [\"reading\", \"coding\"]\n}\n\nwith open('output.json', 'w', encoding='utf-8') as f:\n    json.dump(data, f, indent=4)  # Serializes Python object to JSON\n```\n\n### \ud83d\udd11 Key Notes\n| Function | Works With | Purpose |\n|----------|------------|---------|\n| `json.load()` | File object | Read & parse JSON from a file |\n| `json.dump()` | File object | Write & serialize Python object to a file |\n| `json.loads()` | String | Parse JSON string \u2192 Python object |\n| `json.dumps()` | Python object | Serialize Python object \u2192 JSON string |\n\n- Always specify `encoding='utf-8'` to avoid platform-dependent encoding errors.\n- Use `indent=4` for human-readable formatting.\n- Add `ensure_ascii=False` if you want to preserve non-ASCII characters (e.g., emojis, accented letters).\n\n\ud83d\udcd6 **Reference**: Python Official Documentation \u2013 [`json` \u2014 JSON encoder and decoder](https://docs.python.org/3/library/json.html)",
+    "elapsed_s": 43.782,
+    "tokens_used": 1444,
+    "passed": true
+  },
+  {
+    "question_id": "py_006",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a clean, production-ready implementation:\n\n```python\nimport time\nimport functools\n\ndef log_execution_time(func):\n    @functools.wraps(func)\n    def wrapper(*args, **kwargs):\n        start = time.perf_counter()\n        try:\n            return func(*args, **kwargs)\n        finally:\n            end = time.perf_counter()\n            print(f\"Function '{func.__name__}' executed in {end - start:.4f} seconds\")\n    return wrapper\n```\n\n### Usage Example\n```python\n@log_execution_time\ndef slow_task():\n    time.sleep(1)\n    return \"Done\"\n\nresult = slow_task()\n# Output: Function 'slow_task' executed in 1.0005 seconds\n```\n\n### Key Details\n- `time.perf_counter()`: Provides the highest available resolution timer and is monotonic, making it ideal for benchmarking.\n- `functools.wraps`: Preserves the original function's `__name__`, `__doc__`, and signature for debugging and introspection.\n- `try...finally`: Ensures execution time is logged even if the wrapped function raises an exception.\n- `*args, **kwargs`: Makes the decorator compatible with any function signature.\n\nFor production logging, replace `print()` with the `logging` module (e.g., `logging.info(...)`).\n\n**Reference**: [Python Docs: `time.perf_counter()`](https://docs.python.org/3/library/time.html#time.perf_counter) | [Python Docs: `functools.wraps`](https://docs.python.org/3/library/functools.html#functools.wraps)",
+    "elapsed_s": 67.748,
+    "tokens_used": 2204,
+    "passed": true
+  },
+  {
+    "question_id": "py_007",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a clean, class-based implementation:\n\n```python\nimport os\n\nclass ChangeWorkingDirectory:\n    def __init__(self, target_dir: str):\n        self.target_dir = target_dir\n        self.original_dir = None\n\n    def __enter__(self):\n        self.original_dir = os.getcwd()\n        os.chdir(self.target_dir)\n        return self\n\n    def __exit__(self, exc_type, exc_val, exc_tb):\n        os.chdir(self.original_dir)\n        return False  # Do not suppress exceptions\n```\n\n### Usage Example\n```python\nwith ChangeWorkingDirectory('/tmp'):\n    print(os.getcwd())  # Output: /tmp\n\nprint(os.getcwd())  # Output: <original working directory>\n```\n\n### How It Works\n- `__enter__` saves the current working directory, changes to the target path, and returns `self` (allowing `as` assignment if needed).\n- `__exit__` is guaranteed to run on block exit, whether normal or via an exception. It restores the original directory and returns `False` to ensure any raised exceptions propagate normally.\n\n> \ud83d\udca1 **Note**: Python's standard library already provides this functionality via `contextlib.chdir`. If you don't strictly need a custom class, you can use `with contextlib.chdir('/tmp'):` instead.\n\n**Reference**: [Python Documentation: Context Manager Types](https://docs.python.org/3/reference/datamodel.html#context-managers)",
+    "elapsed_s": 53.922,
+    "tokens_used": 1754,
+    "passed": true
+  },
+  {
+    "question_id": "py_008",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a concise Python generator that yields Fibonacci numbers indefinitely:\n\n```python\ndef fibonacci_generator():\n    a, b = 0, 1\n    while True:\n        yield a\n        a, b = b, a + b\n```\n\n**How it works:**\n- `a` and `b` hold the current and next Fibonacci numbers.\n- `yield a` returns the current number and pauses execution, preserving state.\n- `a, b = b, a + b` updates the pair for the next iteration.\n- The `while True` loop ensures it runs indefinitely.\n\n**Usage example:**\n```python\nfib = fibonacci_generator()\nfor _ in range(10):\n    print(next(fib))\n# Output: 0 1 1 2 3 5 8 13 21 34\n```\n\nNo imports are required. This pattern leverages Python's built-in generator mechanics as documented in the [Python docs on generators](https://docs.python.org/3/tutorial/classes.html#generators).",
+    "elapsed_s": 29.982,
+    "tokens_used": 953,
+    "passed": true
+  },
+  {
+    "question_id": "py_009",
+    "category": "python",
+    "score": 0.9,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6666666666666666,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.9
+    },
+    "answer": "Here's a clean, production-ready implementation using a metaclass:\n\n```python\nclass SingletonMeta(type):\n    \"\"\"Metaclass that enforces the Singleton pattern.\"\"\"\n    def __call__(cls, *args, **kwargs):\n        if not hasattr(cls, '_instance'):\n            cls._instance = super().__call__(*args, **kwargs)\n        return cls._instance\n\n\nclass DatabaseConfig(metaclass=SingletonMeta):\n    def __init__(self, host: str, port: int):\n        self.host = host\n        self.port = port\n        print(f\"Initializing connection to {host}:{port}\")\n\n\n# Usage\ndb1 = DatabaseConfig(\"localhost\", 5432)\ndb2 = DatabaseConfig(\"remotehost\", 3306)\n\nprint(db1 is db2)      # True\nprint(db1.host)        # \"localhost\" (initialized only once)\n```\n\n### Key Notes:\n1. **How it works**: `type.__call__` is invoked whenever a class is instantiated. By overriding it in the metaclass, we intercept instance creation, cache the first instance, and return it on subsequent calls.\n2. **`__init__` behavior**: `__init__` is only executed on the **first** instantiation. Subsequent calls return the cached instance without reinitializing.\n3. **Thread Safety**: This basic version is not thread-safe. For concurrent environments, wrap the instance creation with a lock:\n   ```python\n   import threading\n\n   class ThreadSafeSingletonMeta(type):\n       _lock = threading.Lock()\n       def __call__(cls, *args, **kwargs):\n           with cls._lock:\n               if not hasattr(cls, '_instance'):\n                   cls._instance = super().__call__(*args, **kwargs)\n           return cls._instance\n   ```\n4. **No external imports** are required for the base implementation; it relies entirely on Python's built-in `type`.\n\n### References:\n- Python Documentation: [Metaclasses](https://docs.python.org/3/reference/datamodel.html#metaclasses)\n- Gamma et al., *Design Patterns: Elements of Reusable Object-Oriented Software* (Gang of Four), Singleton Pattern.",
+    "elapsed_s": 95.045,
+    "tokens_used": 3094,
+    "passed": true
+  },
+  {
+    "question_id": "py_010",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "The error occurs because dictionary keys in Python must be **hashable**, and lists are mutable, making them unhashable. Convert your list to an immutable type like a `tuple` (or `frozenset` if order doesn't matter) before using it as a key.\n\n**Basic Fix:**\n```python\n# \u274c Raises TypeError: unhashable type: 'list'\nmy_dict = {}\nmy_dict[[1, 2, 3]] = \"value\"\n\n# \u2705 Convert to tuple\nmy_dict = {}\nmy_dict[tuple([1, 2, 3])] = \"value\"\n```\n\n**Handling Nested Lists:**\nIf your list contains other lists, recursively convert them to tuples:\n```python\ndef to_hashable(obj):\n    if isinstance(obj, list):\n        return tuple(to_hashable(item) for item in obj)\n    return obj\n\nmy_dict[to_hashable([[1, 2], [3, 4]])] = \"nested_value\"\n```\n\n**Alternative (Order-Independent):**\nUse `frozenset` if element order and duplicates don't matter:\n```python\nmy_dict[frozenset([1, 2, 3])] = \"value\"\n```\n\n**Why this works:** Only immutable objects that implement `__hash__` can be dictionary keys. `tuple` and `frozenset` are immutable built-ins that satisfy this requirement. No imports are needed.\n\n*Sources: [Python Docs - Mapping Types](https://docs.python.org/3/library/stdtypes.html#mapping-types-dict), [Python Docs - Hashable Objects](https://docs.python.org/3/glossary.html#term-hashable)*",
+    "elapsed_s": 61.759,
+    "tokens_used": 2053,
+    "passed": true
+  },
+  {
+    "question_id": "py_011",
+    "category": "python",
+    "score": 0.8667,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.6666666666666666,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.8667
+    },
+    "answer": "### What It Means\n`RecursionError: maximum recursion depth exceeded in comparison` occurs when Python hits its default recursion limit (usually 1000) while evaluating a comparison operation (`==`, `<`, `>`, etc.). The `\"in comparison\"` suffix indicates the recursion was triggered by a comparison method (like `__eq__`, `__lt__`) or a built-in comparison routine.\n\n### Common Causes\n- A custom class overrides `__eq__` or other comparison methods and calls itself recursively without a proper base case.\n- Comparing objects with circular references or deeply nested structures that trigger recursive equality checks.\n- Third-party libraries performing deep comparisons on incompatible or complex types.\n\n### Minimal Reproducible Example\n```python\nclass Node:\n    def __init__(self, value, next_node=None):\n        self.value = value\n        self.next = next_node\n\n    def __eq__(self, other):\n        # Missing base case causes infinite recursion during comparison\n        return self.value == other.value and self.next == other.next\n\na = Node(1, Node(2, Node(3)))\nb = Node(1, Node(2, Node(3)))\nprint(a == b)  # Raises RecursionError\n```\n\n### How to Fix It\n\n**1. Add a proper base case** to stop recursion at terminal values:\n```python\nclass Node:\n    def __init__(self, value, next_node=None):\n        self.value = value\n        self.next = next_node\n\n    def __eq__(self, other):\n        if not isinstance(other, Node):\n            return False\n        # Base case: both chains end\n        if self.next is None and other.next is None:\n            return self.value == other.value\n        # Mismatched chain lengths\n        if self.next is None or other.next is None:\n            return False\n        return self.value == other.value and self.next == other.next\n```\n\n**2. Break circular references** using identity checks:\n```python\ndef __eq__(self, other):\n    if self is other:\n        return True\n    # ... rest of comparison logic\n```\n\n**3. Refactor to iteration** (recommended for deeply nested data):\n```python\ndef __eq__(self, other):\n    if not isinstance(other, Node):\n        return False\n    curr_self, curr_other = self, other\n    while curr_self is not None and curr_other is not None:\n        if curr_self.value != curr_other.value:\n            return False\n        curr_self, curr_other = curr_self.next, curr_other.next\n    return curr_self is None and curr_other is None\n```\n\n### Important Notes\n- \ud83d\udd12 **Avoid `sys.setrecursionlimit()`** to \"fix\" this. It masks the underlying logic error and risks a C-stack overflow/crash.\n- \ud83d\udd0d If using libraries like `pandas` or `numpy`, ensure you're comparing compatible types. Mismatched types can trigger unexpected recursive comparison paths.\n\n### Sources\n- Python Docs: [`RecursionError`](https://docs.python.org/3/library/exceptions.html#RecursionError)\n- Python Docs: [`sys.setrecursionlimit()`](https://docs.python.org/3/library/sys.html#sys.setrecursionlimit)",
+    "elapsed_s": 87.216,
+    "tokens_used": 2895,
+    "passed": true
+  },
+  {
+    "question_id": "py_012",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "```python\nfrom fastapi import FastAPI\nfrom pydantic import BaseModel\n\napp = FastAPI()\n\nclass UserInput(BaseModel):\n    name: str\n    age: int\n\n@app.post(\"/greet\")\ndef greet(user: UserInput):\n    return {\"message\": f\"Hello, {user.name}! You are {user.age} years old.\"}\n```\n\n**How it works:**\n- FastAPI automatically parses the JSON request body and validates it against the `UserInput` Pydantic model.\n- The `@app.post()` decorator ensures the endpoint expects a POST request with a JSON payload.\n- FastAPI serializes the returned dictionary into a JSON response.\n\n**Test with `curl`:**\n```bash\ncurl -X POST http://localhost:8000/greet \\\n     -H \"Content-Type: application/json\" \\\n     -d '{\"name\": \"Alice\", \"age\": 30}'\n```\n\n**Source:** [FastAPI Documentation - Request Body](https://fastapi.tiangolo.com/tutorial/body/)",
+    "elapsed_s": 49.075,
+    "tokens_used": 1632,
+    "passed": true
+  },
+  {
+    "question_id": "py_013",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a concise example using `@pytest.mark.parametrize`:\n\n```python\nimport pytest\n\ndef add(a, b):\n    return a + b\n\n@pytest.mark.parametrize(\"a, b, expected\", [\n    (1, 2, 3),\n    (0, 0, 0),\n    (-1, 1, 0),\n    (10, 20, 30),\n])\ndef test_add(a, b, expected):\n    assert add(a, b) == expected\n```\n\n**How it works:**\n- The decorator takes a comma-separated string of parameter names and an iterable of tuples/lists.\n- Pytest automatically runs `test_add` once per tuple, injecting the values into the function signature.\n- Each run is reported as a separate test case in the test results.\n\n\ud83d\udcd6 **Reference:** [pytest documentation: Parametrizing fixtures and test functions](https://docs.pytest.org/en/stable/how-to/parametrize.html)",
+    "elapsed_s": 37.468,
+    "tokens_used": 1210,
+    "passed": true
+  },
+  {
+    "question_id": "py_014",
+    "category": "python",
+    "score": 1.0,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 1.0,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 1.0
+    },
+    "answer": "Here's a concise, production-ready example using `httpx`'s async client with explicit timeout configuration and proper exception handling:\n\n```python\nimport asyncio\nimport httpx\n\nasync def fetch_data():\n    # Configure timeouts per phase (in seconds)\n    timeout = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0)\n\n    async with httpx.AsyncClient(timeout=timeout) as client:\n        try:\n            response = await client.get(\"https://httpbin.org/get\")\n            response.raise_for_status()  # Raises HTTPStatusError for 4xx/5xx\n            print(response.json())\n        except httpx.TimeoutException as exc:\n            # Catches ConnectTimeout, ReadTimeout, WriteTimeout, PoolTimeout\n            print(f\"Request timed out: {exc}\")\n        except httpx.HTTPStatusError as exc:\n            print(f\"HTTP error: {exc.response.status_code} - {exc}\")\n\nif __name__ == \"__main__\":\n    asyncio.run(fetch_data())\n```\n\n### Key Notes:\n- **Timeout Phases**: \n  - `connect`: Time to establish TCP/TLS connection\n  - `read`: Time to receive response data\n  - `write`: Time to send request body (relevant for POST/PUT)\n  - `pool`: Time to acquire a connection from the connection pool\n- **Simplified Timeout**: Pass a single float to apply to all phases: `httpx.AsyncClient(timeout=10.0)`\n- **Per-Request Override**: You can override client defaults per request: `await client.get(url, timeout=15.0)`\n- `httpx.TimeoutException` is the base class for all timeout errors. Catch specific subclasses (e.g., `httpx.ReadTimeout`) if you need phase-specific handling.\n\n\ud83d\udcd6 **Sources**: \n- httpx Async Client: https://www.python-httpx.org/async/\n- httpx Timeouts: https://www.python-httpx.org/advanced/#timeouts",
+    "elapsed_s": 57.878,
+    "tokens_used": 1880,
+    "passed": true
+  },
+  {
+    "question_id": "py_015",
+    "category": "python",
+    "score": 0.925,
+    "subscores": {
+      "has_code": 1.0,
+      "has_correct_api": 0.75,
+      "has_imports": 1.0,
+      "is_runnable": 1.0,
+      "cites_source": 1.0,
+      "weighted_total": 0.925
+    },
+    "answer": "Here's a clean, production-ready pytest fixture for a temporary SQLite database:\n\n```python\nimport sqlite3\nimport pytest\n\n@pytest.fixture\ndef sqlite_connection():\n    # Create an in-memory SQLite database (automatically temporary)\n    conn = sqlite3.connect(\":memory:\")\n    conn.execute(\"PRAGMA foreign_keys = ON;\")  # Recommended for testing\n    \n    try:\n        yield conn\n    finally:\n        conn.close()  # Destroys the in-memory DB and releases resources\n```\n\n### Usage Example\n```python\ndef test_insert_and_query(sqlite_connection):\n    sqlite_connection.execute(\"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);\")\n    sqlite_connection.execute(\"INSERT INTO users (name) VALUES ('Alice');\")\n    \n    cursor = sqlite_connection.execute(\"SELECT * FROM users\")\n    assert cursor.fetchone() == (1, \"Alice\")\n```\n\n### Key Notes\n- `:memory:` creates a private, ephemeral database that is destroyed when `conn.close()` is called.\n- The `try/finally` block guarantees cleanup even if the test raises an exception.\n- If you need a **disk-based** temporary file (e.g., for testing file locks or cross-connection persistence), replace the connection line with:\n  ```python\n  import tempfile\n  import os\n  \n  with tempfile.NamedTemporaryFile(suffix=\".db\", delete=False) as tmp:\n      db_path = tmp.name\n  conn = sqlite3.connect(db_path)\n  # ... in finally: conn.close(); os.unlink(db_path)\n  ```\n\n*Reference: [Python `sqlite3` docs](https://docs.python.org/3/library/sqlite3.html) & [pytest fixture documentation](https://docs.pytest.org/en/stable/how-to/fixtures.html)*",
+    "elapsed_s": 74.009,
+    "tokens_used": 2409,
+    "passed": true
+  }
+]

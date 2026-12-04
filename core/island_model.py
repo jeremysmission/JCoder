@@ -26,15 +26,22 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from core.recency import parse_timestamp
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
+
+# Score of an evaluation that crashed or returned a non-number.  It used to
+# be 0.0, which beats every real score on a scale that goes below zero and
+# let a run where nothing evaluated be "accepted".
+_FAILED = float("-inf")
 
 
 # ---------------------------------------------------------------------------
@@ -88,11 +95,12 @@ class IslandModelResult:
     champion_score: float = 0.0
     champion_config: Dict[str, Any] = field(default_factory=dict)
     baseline_score: float = 0.0
-    island_best_scores: Dict[str, float] = field(default_factory=dict)
+    island_best_scores: Dict[str, Optional[float]] = field(default_factory=dict)
     migrations: List[MigrationEvent] = field(default_factory=list)
     decision: str = ""
     reason: str = ""
     elapsed_ms: float = 0.0
+    eval_failures: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -164,19 +172,25 @@ class IslandLedger:
         )
         self._conn.commit()
 
-    def history(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """Get recent island model runs."""
+    def history(self, limit: int = 20,
+                since: Any = None) -> List[Dict[str, Any]]:
+        """Get recent island model runs (``since``: only those completed at
+        or after that time; epoch, ISO string or datetime)."""
         rows = self._conn.execute(
             "SELECT run_id, num_islands, generations, champion_island, "
-            "champion_score, baseline_score, decision, reason "
-            "FROM island_runs ORDER BY completed_at DESC LIMIT ?",
-            (min(limit, 500),),
+            "champion_score, baseline_score, decision, reason, "
+            "completed_at, champion_config_json "
+            "FROM island_runs WHERE completed_at >= ? "
+            "ORDER BY completed_at DESC LIMIT ?",
+            (parse_timestamp(since) or 0.0, min(limit, 500)),
         ).fetchall()
         return [
             {
                 "run_id": r[0], "num_islands": r[1], "generations": r[2],
                 "champion_island": r[3], "champion_score": r[4],
                 "baseline_score": r[5], "decision": r[6], "reason": r[7],
+                "completed_at": r[8],
+                "champion_config": json.loads(r[9] or "{}"),
             }
             for r in rows
         ]
@@ -224,6 +238,20 @@ class IslandModelRunner:
         ledger_path = Path(ledger_dir)
         ledger_path.mkdir(parents=True, exist_ok=True)
         self._ledger = ledger or IslandLedger(ledger_path / "island_model.db")
+        self._eval_failures = 0
+
+    def _safe_eval(self, eval_fn: Callable[[Dict[str, Any]], float],
+                   cfg: Dict[str, Any]) -> float:
+        """Score a config; a crash or a non-finite score is ``_FAILED``."""
+        try:
+            score = eval_fn(cfg)
+            if math.isfinite(score):
+                return score
+            log.warning("Island eval returned a non-finite score: %r", score)
+        except Exception as exc:
+            log.warning("Island eval failed: %s", exc)
+        self._eval_failures += 1
+        return _FAILED
 
     def run(
         self,
@@ -256,6 +284,7 @@ class IslandModelRunner:
         )
 
         # Initialize islands
+        self._eval_failures = 0
         islands = self._init_islands(baseline_config, eval_fn, mutate_fn)
 
         # Run generations
@@ -273,12 +302,22 @@ class IslandModelRunner:
 
         # Cross-island championship
         champion_island = max(islands, key=lambda i: i.best_score)
+        result.eval_failures = self._eval_failures
+        result.island_best_scores = {  # None: that island never got a score
+            i.island_id: (i.best_score if i.best_score != _FAILED else None)
+            for i in islands
+        }
+        if champion_island.best_score == _FAILED:
+            # Nothing was measured, so there is no champion to accept.
+            result.decision = "rejected"
+            result.reason = (
+                f"No evaluation succeeded ({self._eval_failures} failed)")
+            result.elapsed_ms = (time.monotonic() - t0) * 1000
+            self._ledger.record(result)
+            return result
         result.champion_island = champion_island.island_id
         result.champion_score = champion_island.best_score
         result.champion_config = champion_island.best_config
-        result.island_best_scores = {
-            i.island_id: i.best_score for i in islands
-        }
 
         # Decision
         improvement = result.champion_score - baseline_score
@@ -323,11 +362,7 @@ class IslandModelRunner:
 
             # Evaluate initial population
             for cfg in island.population:
-                try:
-                    score = eval_fn(cfg)
-                except Exception:
-                    score = 0.0
-                island.scores.append(score)
+                island.scores.append(self._safe_eval(eval_fn, cfg))
 
             # Track best
             if island.scores:
@@ -385,10 +420,7 @@ class IslandModelRunner:
                 child = mutate_fn(copy.deepcopy(parent_cfg))
             except Exception:
                 child = copy.deepcopy(parent_cfg)
-            try:
-                child_score = eval_fn(child)
-            except Exception:
-                child_score = 0.0
+            child_score = self._safe_eval(eval_fn, child)
             new_pop.append(child)
             new_scores.append(child_score)
 
@@ -428,6 +460,8 @@ class IslandModelRunner:
             )
             migrants = []
             for score, cfg in ranked[:self.migration_count]:
+                if score == _FAILED:
+                    continue  # a config that never evaluated is no migrant
                 migrants.append(Migrant(
                     config=copy.deepcopy(cfg),
                     score=score,

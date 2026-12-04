@@ -313,7 +313,10 @@ class TestImprovementExtraction:
         rt.generate.side_effect = ["8", "3", "7"]
         engine = ReflectionEngine(rt)
         result = engine.full_reflection("q", _sample_chunks(), "a")
-        weakest = min(result, key=lambda k: result[k] if k != "confidence" else 999)
+        # The three judged signals; the result also carries "confidence"
+        # (aggregate) and "unparsed" (a count of unreadable judge replies).
+        signals = ("relevant", "supported", "useful")
+        weakest = min(signals, key=lambda k: result[k])
         assert weakest == "supported"
 
     def test_all_signals_high_means_high_confidence(self):

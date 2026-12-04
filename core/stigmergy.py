@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.sqlite_owner import ClosingConnection
+
 
 @dataclass
 class PheromoneConfig:
@@ -67,7 +69,7 @@ class StigmergicBooster:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -117,16 +119,29 @@ class StigmergicBooster:
             else self.config.negative_deposit
         )
         now = time.time()
+        keep_per_hour = 1.0 - self.config.evaporation_rate
 
         with self._connect() as conn:
             for cid in chunk_ids:
+                # Evaporation accrued since the last update must be applied
+                # before last_updated is restamped, or it is lost for good.
+                row = conn.execute(
+                    "SELECT strength, last_updated FROM pheromones "
+                    "WHERE chunk_id = ? AND query_type = ?",
+                    (cid, query_type),
+                ).fetchone()
+                carried = 0.0
+                if row and row[0] is not None:
+                    hours = max(0.0, (now - (row[1] or now)) / 3600.0)
+                    carried = row[0] * (keep_per_hour ** hours)
+
                 conn.execute("""
                     INSERT INTO pheromones
                     (chunk_id, query_type, strength, success_count,
                      fail_count, last_updated)
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(chunk_id, query_type) DO UPDATE SET
-                        strength = MIN(?, MAX(0, strength + ?)),
+                        strength = MIN(?, MAX(0, ? + ?)),
                         success_count = success_count + ?,
                         fail_count = fail_count + ?,
                         last_updated = ?
@@ -135,7 +150,7 @@ class StigmergicBooster:
                     max(0, delta), 1 if success else 0,
                     0 if success else 1, now,
                     # ON CONFLICT params:
-                    self.config.max_pheromone, delta,
+                    self.config.max_pheromone, carried, delta,
                     1 if success else 0,
                     0 if success else 1,
                     now,
@@ -218,6 +233,30 @@ class StigmergicBooster:
             cleaned = cur.rowcount
             conn.commit()
         return cleaned
+
+    # Deposits kept in trail_log (an audit trail; the strengths live in
+    # the pheromones table).  It had no limit and grew by one row per chunk
+    # per query for as long as the system ran.
+    MAX_TRAIL_LOG = 200_000
+
+    def prune_old(self, keep: int = 0) -> int:
+        """Housekeeping: drop evaporated trails and the oldest trail_log
+        rows beyond ``keep`` (default MAX_TRAIL_LOG).
+
+        Returns the number of rows removed.  Strengths are not affected:
+        evaporation is also applied whenever a trail is read or updated.
+        """
+        keep = keep or self.MAX_TRAIL_LOG
+        removed = self.evaporate()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM trail_log WHERE log_id NOT IN "
+                "(SELECT log_id FROM trail_log ORDER BY log_id DESC LIMIT ?)",
+                (keep,),
+            )
+            removed += max(0, cur.rowcount)
+            conn.commit()
+        return removed
 
     def hot_chunks(self, query_type: str, limit: int = 20) -> List[Dict[str, Any]]:
         """Return chunks with strongest pheromone for a query type."""

@@ -16,7 +16,10 @@ PII_PATTERNS = [
 
 NAMEISH_PATTERNS = [
     re.compile(r"\bby\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\b"),
-    re.compile(r"\bsigned[, ]+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\b", re.IGNORECASE),
+    # Only the keyword is case-insensitive. With re.IGNORECASE on the whole
+    # pattern "[A-Z][a-z]+" matched any word, so ordinary technical prose
+    # such as "signed integer overflow" was deleted as a signature.
+    re.compile(r"\b(?i:signed)[, ]+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\b"),
 ]
 
 BACKTICK_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\n(.*?)```", re.DOTALL)

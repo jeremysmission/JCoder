@@ -7,21 +7,37 @@ memory:
   dedup_threshold: 0.95  # skip if similar memory exists
 
 embedder:
-  enabled: true  # Ollama is running with nomic-embed-text-v2-moe
+  enabled: true
   endpoint: "http://localhost:11434/v1"
-  model: "nomic-embed-text-v2-moe"
-  code_model: "nomic-embed-text-v2-moe"  # use v2-moe for both code and text
-  text_model: "nomic-embed-text-v2-moe"  # specialized for documentation
+  model: "nomic-embed-text"
+  code_model: "nomic-embed-text"
+  text_model: "nomic-embed-text"
   dimension: 768
   timeout: 120
 
 federated_search:
   rrf_k: 60
+  # Recency bias for indexes whose content ages (what the agent learned,
+  # research feeds): between two passages of similar relevance the newer
+  # one ranks first.  Reference material and code corpora are left out on
+  # purpose: an old textbook is not a worse textbook.
+  # Indexes without stored dates use the order rows were added in.
+  # strength 0 switches it off; half_life_days applies to dated indexes.
+  recency:
+    indexes: [agent_memory, lessons_learned, self_learning, jcoder_knowledge,
+              fresh_knowledge, research_feed, wayback_research]
+    half_life_days: 30
+    strength: 0.3
+    floor: 0.25
   data_dir: "data/indexes"  # corpus FTS5 databases (relative to repo root)
   indexes:
     # Personal memory (highest priority)
     agent_memory:
       weight: 1.5
+    # Reviewed + approved code commentary (default retrieval source)
+    # Unreviewed indexes live in data/indexes/unreviewed/ (outside auto-discovery)
+    jcoder_approved:
+      weight: 1.3
     # CodeSearchNet per-language (function+docstring pairs)
     csn_python:
       weight: 1.2

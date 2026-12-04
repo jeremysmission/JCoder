@@ -25,11 +25,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from ingestion.sanitizer import (
-    MAGIC_7Z,
     SanitizationConfig,
     SanitizationPipeline,
     SanitizationStats,
 )
+# MAGIC_7Z lives in sanitizer_archives; importing it from ingestion.sanitizer
+# raised ImportError before anything else in this script could run.
+from ingestion.sanitizer_archives import MAGIC_7Z
 
 DEFAULT_SE_ROOT = Path(os.environ.get("JCODER_SE_ROOT", r"D:\Projects\KnowledgeBase\stackexchange_20251231"))
 CLEAN_ROOT = Path(os.environ.get("JCODER_DATA", "data")) / "clean_source"

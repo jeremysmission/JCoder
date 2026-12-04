@@ -31,10 +31,12 @@ import logging
 import re
 import sqlite3
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from core.sqlite_owner import ClosingConnection
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class CodeKnowledgeGraph:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._db_path))
+        return sqlite3.connect(str(self._db_path), factory=ClosingConnection)
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -143,22 +145,31 @@ class CodeKnowledgeGraph:
         entities_added = 0
         relations_added = 0
 
-        for chunk in chunks:
-            content = chunk.get("content", "")
-            source = chunk.get("source_path", "")
-            chunk_id = chunk.get("id", "")
+        # One connection and one commit for the whole build: opening a
+        # connection and committing per row costs a disk sync each time.
+        conn = self._connect()
+        try:
+            # Pass 1: every entity. Relations are resolved by name against
+            # the entities table, so a call to something defined in a later
+            # chunk can only be linked once all chunks have been scanned.
+            for chunk in chunks:
+                content = chunk.get("content", "")
+                source = chunk.get("source_path", "")
+                chunk_id = chunk.get("id", "")
+                for ent in self._extract_entities(content, source, chunk_id):
+                    self._add_entity(ent, conn=conn)
+                    entities_added += 1
 
-            # Extract entities
-            new_entities = self._extract_entities(content, source, chunk_id)
-            for ent in new_entities:
-                self._add_entity(ent)
-                entities_added += 1
-
-            # Extract relations
-            new_relations = self._extract_relations(content, source)
-            for rel in new_relations:
-                self._add_relation(rel)
-                relations_added += 1
+            # Pass 2: relations.
+            for chunk in chunks:
+                content = chunk.get("content", "")
+                source = chunk.get("source_path", "")
+                for rel in self._extract_relations(content, source):
+                    self._add_relation(rel, conn=conn)
+                    relations_added += 1
+            conn.commit()
+        finally:
+            conn.close()
 
         # Build communities (simple connected components)
         self._build_communities()
@@ -203,7 +214,11 @@ class CodeKnowledgeGraph:
         results = []
 
         with self._connect() as conn:
-            for entity_id, score in ranked[:top_k]:
+            # Walk the whole ranking: nodes that are not entities (the
+            # "<file>::*" import hubs) must not use up top_k slots.
+            for entity_id, score in ranked:
+                if len(results) >= top_k:
+                    break
                 cur = conn.execute(
                     "SELECT name, entity_type, source_file, docstring, chunk_id "
                     "FROM entities WHERE entity_id = ?",
@@ -294,6 +309,10 @@ class CodeKnowledgeGraph:
 
         # Function calls: name(
         for m in re.finditer(r"(\w+)\s*\(", code):
+            # "def name(" / "class Name(" is a definition, not a call made
+            # by whatever function happens to precede it.
+            if re.search(r"\b(?:def|class)\s+$", code[max(0, m.start() - 40):m.start()]):
+                continue
             caller_context = code[:m.start()]
             # Find enclosing function
             func_m = list(re.finditer(r"def\s+(\w+)", caller_context))
@@ -335,9 +354,13 @@ class CodeKnowledgeGraph:
 
         return relations
 
-    def _add_entity(self, entity: Entity) -> None:
+    def _add_entity(self, entity: Entity, conn=None) -> None:
+        """Insert one entity. With ``conn`` the caller owns the commit."""
+        own = conn is None
         try:
-            with self._connect() as conn:
+            if own:
+                conn = self._connect()
+            try:
                 conn.execute("""
                     INSERT OR REPLACE INTO entities
                     (entity_id, name, entity_type, source_file,
@@ -348,7 +371,11 @@ class CodeKnowledgeGraph:
                     entity.source_file, entity.line_number,
                     entity.docstring, entity.chunk_id,
                 ))
-                conn.commit()
+                if own:
+                    conn.commit()
+            finally:
+                if own:
+                    conn.close()
         except Exception as exc:
             logger.warning(
                 "Failed to add entity %s (%s): %s",
@@ -357,9 +384,13 @@ class CodeKnowledgeGraph:
                 exc,
             )
 
-    def _add_relation(self, rel: Relation) -> None:
+    def _add_relation(self, rel: Relation, conn=None) -> None:
+        """Insert one relation. With ``conn`` the caller owns the commit."""
+        own = conn is None
         try:
-            with self._connect() as conn:
+            if own:
+                conn = self._connect()
+            try:
                 # Resolve wildcard targets
                 if rel.target_id.startswith("*::"):
                     name = rel.target_id.split("::")[1]
@@ -378,7 +409,11 @@ class CodeKnowledgeGraph:
                     (source_id, target_id, relation_type, weight)
                     VALUES (?, ?, ?, ?)
                 """, (rel.source_id, rel.target_id, rel.relation_type, rel.weight))
-                conn.commit()
+                if own:
+                    conn.commit()
+            finally:
+                if own:
+                    conn.close()
         except Exception as exc:
             logger.warning(
                 "Failed to add relation %s -> %s (%s): %s",
@@ -479,10 +514,10 @@ class CodeKnowledgeGraph:
                 if node in visited:
                     continue
                 # BFS
-                queue = [node]
+                queue = deque([node])
                 component = set()
                 while queue:
-                    current = queue.pop(0)
+                    current = queue.popleft()
                     if current in visited:
                         continue
                     visited.add(current)

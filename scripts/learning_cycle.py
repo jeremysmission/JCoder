@@ -10,6 +10,12 @@ Phase 4: Close feedback loop (distill weak topics)
 Phase 5: Re-eval (record new scores)
 Phase 6: Compare and report delta
 
+Each cycle is also shown what is new since the last one (new failures,
+weak answers, study candidates and lessons from the learning stores,
+core/learning_digest.py): the list is printed and saved as
+``whats_new.txt``, and the questions the system newly struggled with are
+studied first (``--recent-share`` of the study queries, 0 = off).
+
 Usage:
     python scripts/learning_cycle.py --eval-set evaluation/agent_eval_set_200.json
     python scripts/learning_cycle.py --eval-set evaluation/agent_eval_set_200.json --phases 1,2,3
@@ -30,6 +36,71 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
+
+from core.llm_text import strip_reasoning
+from scripts.provider_cli import add_provider_arguments, resolve_chat_target
+
+# The model server comes from the provider layer (scripts/provider_cli.py):
+# --provider / --model / --endpoint, else the active model server -- also
+# when these functions are imported and the caller chose no target.  The
+# values below are the Ollama path, used only when Ollama is named:
+# --endpoint, JCODER_OLLAMA_ENDPOINT, or provider "legacy".
+LEGACY_MODEL = "phi4:14b-q4_K_M"
+LEGACY_ENDPOINT = "http://localhost:11434"
+DEFAULT_MODEL = os.environ.get("JCODER_EVAL_MODEL", LEGACY_MODEL)
+OLLAMA_ENDPOINT = os.environ.get("JCODER_OLLAMA_ENDPOINT", LEGACY_ENDPOINT).rstrip("/")
+
+# scripts.provider_cli.ChatTarget chosen by main() or use_chat_target().
+# None = not chosen: the judge resolves the active model server itself, on
+# first use (_default_chat_target).
+_CHAT = None
+_DEFAULT_CHAT = None      # what that resolution found
+_DEFAULT_RETRY_AT = 0.0   # time.monotonic() before which a failure is not retried
+
+
+def use_chat_target(target) -> None:
+    """Send the retrieval judge's prompts to ``target`` (a ChatTarget).
+
+    For callers that import this module (scripts/autonomous_improve.py);
+    main() does the same from its own flags.
+    """
+    global _CHAT
+    _CHAT = target
+
+
+def _default_chat_target():
+    """The active model server, for callers that chose no chat target.
+
+    core/improvement_flywheel.py imports run_baseline_eval and never calls
+    use_chat_target(); the judge then used to go straight to Ollama on
+    localhost:11434.  Now it is the active provider, resolved on first use.
+    Returns None when there is nothing to ask -- JCoder is detached, no
+    model server is running, the profile is unusable: the reason is printed
+    (not more than every 30 s) and no other server is contacted instead.
+    A library call must not end the process, so nothing exits here.
+    """
+    global _DEFAULT_CHAT, _DEFAULT_RETRY_AT
+    import core.providers as providers
+    from scripts.provider_cli import chat_target_or_raise
+
+    try:
+        if _DEFAULT_CHAT is not None:
+            providers.select_provider(None)  # detached since? saved state only
+            return _DEFAULT_CHAT
+        if time.monotonic() < _DEFAULT_RETRY_AT:
+            return None
+        _DEFAULT_CHAT = chat_target_or_raise(
+            legacy_model=DEFAULT_MODEL, legacy_endpoint=OLLAMA_ENDPOINT,
+            model_env="JCODER_EVAL_MODEL", endpoint_env="JCODER_OLLAMA_ENDPOINT",
+            timeout_s=30)
+        return _DEFAULT_CHAT
+    except providers.ProviderError as exc:
+        if _DEFAULT_CHAT is not None or time.monotonic() >= _DEFAULT_RETRY_AT:
+            print(f"[WARN] Retrieval judge skipped: {exc}", file=sys.stderr, flush=True)
+        _DEFAULT_CHAT = None
+        _DEFAULT_RETRY_AT = time.monotonic() + 30.0
+        return None
+
 
 def _fix_stdout():
     if sys.platform == "win32" and hasattr(sys.stdout, "buffer"):
@@ -131,8 +202,17 @@ def generate_study_queries(
     eval_set_path: str,
     n_queries: int = 50,
     weakness_threshold: float = 0.5,
+    recent_queries: Optional[List[Dict[str, Any]]] = None,
+    recent_share: float = 0.3,
 ) -> List[Dict[str, str]]:
-    """Generate study queries targeting weak categories."""
+    """Generate study queries targeting weak categories.
+
+    The lowest-scoring questions are chosen and returned easy-to-hard (a
+    curriculum).  ``recent_queries`` (see
+    core.learning_digest.study_candidates) are questions the system newly
+    struggled with since the last cycle; up to ``recent_share`` of the
+    study queries are taken from them, ahead of the eval questions.
+    """
     print(f"[Phase 2] Generating {n_queries} study queries from weak categories")
 
     with open(eval_set_path, "r", encoding="utf-8") as f:
@@ -162,20 +242,39 @@ def generate_study_queries(
         q for q in questions
         if q.get("category", "") in weak_cats
     ]
+    # Chosen lowest score first.  Both sorts used reverse=True, so when
+    # there were more candidates than n_queries the cycle studied the
+    # questions it already answered best and cut the ones it failed.  (The
+    # order they are studied in is set below and stays easy-to-hard.)
     weak_questions.sort(
         key=lambda q: result_scores.get(q.get("id", ""), 0.0),
-        reverse=True,
     )
 
     # Also add lowest-scoring questions regardless of category
     all_by_score = sorted(
         questions,
         key=lambda q: result_scores.get(q.get("id", ""), 1.0),
-        reverse=True,
     )
 
     study = []
     seen = set()
+    # What is new since the last cycle goes first, within its share.
+    recent_cap = max(0, int(n_queries * max(0.0, min(1.0, recent_share))))
+    for rq in (recent_queries or [])[:recent_cap]:
+        qid = rq.get("id", "")
+        if not rq.get("question") or qid in seen:
+            continue
+        seen.add(qid)
+        study.append({
+            "id": qid,
+            "question": rq["question"],
+            "category": rq.get("category", "recent"),
+            "baseline_score": rq.get("baseline_score", 0.0),
+            "source": rq.get("source", "recent"),
+        })
+    n_recent = len(study)
+    if n_recent:
+        print(f"  New since the last cycle: {n_recent} question(s) studied first")
     for q in weak_questions + all_by_score:
         qid = q.get("id", "")
         if qid in seen:
@@ -186,11 +285,15 @@ def generate_study_queries(
             "question": q.get("question", ""),
             "category": q.get("category", ""),
             "baseline_score": result_scores.get(qid, 0.0),
+            "source": "eval",
         })
         if len(study) >= n_queries:
             break
 
-    study.sort(key=lambda q: q["baseline_score"], reverse=True)
+    # New findings stay in front (newest first; the eval never scored
+    # them).  The eval questions follow as a curriculum, easy to hard.
+    study = study[:n_recent] + sorted(
+        study[n_recent:], key=lambda q: q["baseline_score"], reverse=True)
 
     print(f"  [OK] Generated {len(study)} study queries")
     return study
@@ -318,13 +421,16 @@ def _hybrid_retrieve(question: str, index_dir: str, top_k: int = 5) -> List[str]
 
     # Try FAISS semantic search
     faiss_results = []
+    engine = None
     try:
         from core.config import load_config
         from core.embedding_engine import EmbeddingEngine
         import faiss as _faiss
         import numpy as np
 
-        cfg = load_config()
+        # Only the embedder is needed: do not resolve (and probe) the chat
+        # provider once per question.
+        cfg = load_config(resolve_provider=False)
         engine = EmbeddingEngine(cfg.embedder, timeout=15)
         query_vec = engine.embed_single(question)
 
@@ -348,9 +454,16 @@ def _hybrid_retrieve(question: str, index_dir: str, top_k: int = 5) -> List[str]
                             faiss_results.append((float(score), text))
             except Exception:
                 continue
-        engine.close()
     except Exception:
         pass  # Fall back to FTS5-only
+    finally:
+        # Also when embedding failed: the engine holds an HTTP client (and
+        # its sockets) from the moment it is built.
+        if engine is not None:
+            try:
+                engine.close()
+            except Exception:
+                pass
 
     # RRF fusion: merge FTS5 and FAISS results
     rrf_k = 60
@@ -445,17 +558,29 @@ def _llm_judge_score(
     question: str,
     contexts: List[str],
     expected_keywords: List[str],
-    model: str = "phi4:14b-q4_K_M",
-    endpoint: str = "http://localhost:11434/api/generate",
+    model: Optional[str] = None,
+    endpoint: Optional[str] = None,
+    chat: Any = None,
 ) -> float:
     """Use LLM-as-judge to score retrieval quality (RAGAS-style).
 
     Scores context_relevancy: does the retrieved context contain
     information needed to answer the question?
     Returns a float 0.0-1.0.
+
+    The judge is the model server of ``chat`` (default: the target main()
+    / use_chat_target() chose, else the active model server).  An explicit
+    ``endpoint`` (a full native Ollama /api/generate URL) means that Ollama
+    server.  0.0 when the judge cannot be reached, as before -- and when
+    JCoder is detached or no model server is running.
     """
+    chat = chat if chat is not None else _CHAT
     if not contexts:
         return 0.0
+    if chat is None and not endpoint:
+        chat = _default_chat_target()
+        if chat is None:
+            return 0.0
 
     context_text = "\n---\n".join(c[:300] for c in contexts[:5])
     prompt = (
@@ -473,15 +598,27 @@ def _llm_judge_score(
     )
 
     try:
-        import httpx
+        if chat is not None and not chat.native and not endpoint:
+            # 5 tokens is the native budget; a model that reasons first needs
+            # room to get to its one-number answer.
+            answer = chat.complete(prompt, temperature=0.0, max_tokens=1024).strip()
+        else:
+            import httpx
 
-        r = httpx.post(
-            endpoint,
-            json={"model": model, "prompt": prompt, "stream": False,
-                  "options": {"num_predict": 5, "temperature": 0.0}},
-            timeout=30,
-        )
-        answer = r.json().get("response", "").strip()
+            if not endpoint:
+                base = chat.endpoint if chat is not None else OLLAMA_ENDPOINT
+                endpoint = base + "/api/generate"
+            r = httpx.post(
+                endpoint,
+                json={"model": model or (chat.model if chat is not None else DEFAULT_MODEL),
+                      "prompt": prompt, "stream": False,
+                      "options": {"num_predict": 5, "temperature": 0.0}},
+                timeout=30,
+                headers=chat.headers() if chat is not None else None,
+            )
+            # Reasoning text is full of digits; the score is the first integer
+            # of the visible answer only.
+            answer = strip_reasoning(r.json().get("response", "") or "").strip()
         # Extract first integer from response
         for token in answer.split():
             token_clean = token.strip(".,;:!")
@@ -491,6 +628,39 @@ def _llm_judge_score(
         return 0.0
     except Exception:
         return 0.0
+
+
+def whats_new_for_cycle(
+    since: Any,
+    stores: Optional[Dict[str, Any]] = None,
+    per_source: int = 10,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """What the learning stores recorded since the last cycle.
+
+    Returns ``(text, study_queries)``: the dated list for the log and the
+    questions the system newly struggled with, in the shape
+    generate_study_queries takes as ``recent_queries``.  ``stores`` maps
+    collect_whats_new argument names to stores; by default the agent's
+    stores that exist on disk are opened (and closed again).  Never
+    raises: a cycle must run without its digest.
+    """
+    try:
+        from core.learning_digest import (
+            close_stores, collect_whats_new, format_whats_new,
+            open_default_stores, study_candidates,
+        )
+        opened = stores is None
+        stores = open_default_stores() if opened else stores
+        try:
+            findings = collect_whats_new(since, per_source=per_source, **stores)
+        finally:
+            if opened:
+                close_stores(stores)
+        return (format_whats_new(findings, since, max_chars=4000),
+                study_candidates(findings, limit=per_source * 2))
+    except Exception as exc:
+        print(f"  [WARN] What-is-new digest skipped: {exc}")
+        return "", []
 
 
 def _log_study_event(db_path: str, qid: str, question: str, chunks: int) -> None:
@@ -555,7 +725,7 @@ def _load_distillation_config() -> dict:
 # Main
 # ---------------------------------------------------------------------------
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Automated Learning Cycle")
     parser.add_argument("--eval-set", default=str(_ROOT / "evaluation" / "agent_eval_set_200.json"),
                         help="Eval question set")
@@ -569,9 +739,24 @@ def main():
                         help="Number of study queries to generate")
     parser.add_argument("--report-only", action="store_true",
                         help="Only generate comparison report from existing cycle data")
-    args = parser.parse_args()
+    parser.add_argument("--recent-share", type=float, default=0.3,
+                        help="Share of the study queries taken from what is new "
+                             "since the last cycle (0 = eval questions only)")
+    add_provider_arguments(parser, LEGACY_MODEL, LEGACY_ENDPOINT,
+                           model_env="JCODER_EVAL_MODEL",
+                           endpoint_env="JCODER_OLLAMA_ENDPOINT")
+    args = parser.parse_args(argv)
 
     phases = set(int(p) for p in args.phases.split(","))
+    if not args.report_only and phases & {1, 5}:
+        # Only the eval phases ask the retrieval judge.  Resolved here, never
+        # at import: this probes local ports.
+        use_chat_target(resolve_chat_target(
+            legacy_model=LEGACY_MODEL, legacy_endpoint=LEGACY_ENDPOINT,
+            provider=args.provider, model=args.model, endpoint=args.endpoint,
+            api_key_env=args.api_key_env, model_env="JCODER_EVAL_MODEL",
+            endpoint_env="JCODER_OLLAMA_ENDPOINT", timeout_s=30,
+        ))
 
     # Set up cycle directory
     if args.cycle_dir:
@@ -593,6 +778,18 @@ def main():
     baseline = None
     reeval = None
 
+    # What is new since the last cycle (read before this one writes anything)
+    from core.learning_digest import CycleMarker
+    marker = CycleMarker(_ROOT / "logs" / "learning_cycles" / "last_cycle.json")
+    since = marker.last()
+    recent_queries: List[Dict[str, Any]] = []
+    if not args.report_only and args.recent_share > 0:
+        digest, recent_queries = whats_new_for_cycle(since)
+        if digest:
+            print(digest + "\n")
+            with open(Path(cycle_dir) / "whats_new.txt", "w", encoding="utf-8") as f:
+                f.write(digest + "\n")
+
     # Phase 1: Baseline
     if 1 in phases:
         baseline = run_baseline_eval(args.eval_set, args.index_dir, str(baseline_path))
@@ -607,6 +804,7 @@ def main():
     if 2 in phases and baseline:
         study_queries = generate_study_queries(
             baseline, args.eval_set, n_queries=args.study_queries,
+            recent_queries=recent_queries, recent_share=args.recent_share,
         )
         with open(study_path, "w", encoding="utf-8") as f:
             json.dump(study_queries, f, indent=2)
@@ -665,6 +863,14 @@ def main():
     if 6 in phases and baseline and reeval:
         compare_and_report(baseline, reeval, cycle_dir)
         print()
+
+    # A cycle that studied something is finished: the next one's "what is
+    # new" starts here.
+    if not args.report_only and 3 in phases:
+        try:
+            marker.mark(cycle_dir=str(cycle_dir))
+        except OSError as exc:
+            print(f"[WARN] Could not record the cycle time: {exc}")
 
     print(f"{'=' * 60}")
     print(f"Cycle complete: {cycle_dir}")

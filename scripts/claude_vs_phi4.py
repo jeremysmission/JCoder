@@ -1,10 +1,16 @@
 """Head-to-head: Claude Opus 4.6 (no RAG) vs phi4+RAG on blind challenges."""
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
-# Load challenges
-with open("C:/Users/jerem/AgentTeam/war_rooms/JCoder/mailbox/opus_to_jcoder.jsonl") as f:
+# Load challenges (override the mailbox file with JCODER_CHALLENGES_FILE)
+CHALLENGES_FILE = os.environ.get(
+    "JCODER_CHALLENGES_FILE",
+    str(Path.home() / "AgentTeam" / "war_rooms" / "JCoder" / "mailbox" / "opus_to_jcoder.jsonl"),
+)
+with open(CHALLENGES_FILE, encoding="utf-8") as f:
     for line in f:
         data = json.loads(line)
         if data.get("type") == "blind_challenges":

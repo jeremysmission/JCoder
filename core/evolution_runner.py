@@ -21,6 +21,7 @@ Gate: First successful evolution cycle with full audit trail.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import shutil
@@ -31,6 +32,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from core.recency import parse_timestamp
 from core.sqlite_owner import SQLiteConnectionOwner
 
 log = logging.getLogger(__name__)
@@ -146,11 +148,14 @@ class EvolutionLedger:
         conn.commit()
         return bid
 
-    def get_history(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Get recent evolution cycles."""
+    def get_history(self, limit: int = 50,
+                    since: Any = None) -> List[Dict[str, Any]]:
+        """Get recent evolution cycles (``since``: only those started at or
+        after that time; epoch, ISO string or datetime)."""
         rows = self._conn.execute(
-            "SELECT * FROM evolution_cycles ORDER BY started_at DESC LIMIT ?",
-            (min(limit, 1000),),
+            "SELECT * FROM evolution_cycles WHERE started_at >= ? "
+            "ORDER BY started_at DESC LIMIT ?",
+            (parse_timestamp(since) or 0.0, min(limit, 1000)),
         ).fetchall()
         return [
             {
@@ -322,7 +327,9 @@ class EvolutionRunner:
 
         # Step 3: Propose mutation
         try:
-            candidate_config = mutate_fn(baseline_config)
+            # A copy: a mutate_fn that edits in place must not rewrite the
+            # caller's baseline (shared by every clone of a tournament).
+            candidate_config = mutate_fn(copy.deepcopy(baseline_config))
             cycle.candidate_config = candidate_config
         except Exception as exc:
             cycle.decision = EvolutionDecision.ERROR
@@ -358,9 +365,13 @@ class EvolutionRunner:
                 "delta": candidate_score - baseline_score,
             }
 
-            # Feed real eval result back to surrogate
+            # Feed real eval result back to surrogate.  Its bookkeeping must
+            # not turn a successful evaluation into an "Evaluation failed".
             if self._surrogate and hasattr(self._surrogate, "record"):
-                self._surrogate.record(candidate_config, candidate_score)
+                try:
+                    self._surrogate.record(candidate_config, candidate_score)
+                except Exception as exc:
+                    log.warning("Surrogate record failed: %s", exc)
         except Exception as exc:
             cycle.decision = EvolutionDecision.ERROR
             cycle.reason = f"Evaluation failed: {exc}"
@@ -428,9 +439,10 @@ class EvolutionRunner:
             # Can't verify -- assume OK (non-git environment)
             return True
 
-    def get_history(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Get recent evolution history."""
-        return self._ledger.get_history(limit=limit)
+    def get_history(self, limit: int = 50,
+                    since: Any = None) -> List[Dict[str, Any]]:
+        """Get recent evolution history (optionally only ``since`` a time)."""
+        return self._ledger.get_history(limit=limit, since=since)
 
     def get_baselines(self, limit: int = 20) -> List[Dict[str, Any]]:
         """Get archived baselines."""

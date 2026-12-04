@@ -12,6 +12,7 @@ import pytest
 
 from agent.bridge import AgentBridge, create_wired_agent, _summarize_args
 from agent.core import AgentResult, AgentStep
+import agent.bridge_factory as bridge_factory
 
 
 # ---------------------------------------------------------------------------
@@ -493,6 +494,56 @@ class TestCreateWiredAgent:
                 create_wired_agent()
 
         mock_build.assert_called_once_with(loaded_cfg)
+
+
+class TestBridgeFactoryPipelineWiring:
+
+    def test_self_learning_config_includes_retrieval_flags(self):
+        cfg = bridge_factory._get_self_learning_config()
+        assert cfg["open_knowledge_fallback"] is True
+        assert cfg["low_score_threshold"] == 0.15
+        assert cfg["feedback_router_enabled"] is True
+
+    def test_try_init_pipeline_passes_router_and_retrieval_config(self):
+        retriever = MagicMock()
+        runtime = MagicMock()
+        stack = {"retriever": retriever, "runtime": runtime}
+        sl_config = {
+            "smart_orchestrator_enabled": True,
+            "confidence_gate": 0.25,
+            "open_knowledge_fallback": True,
+            "low_score_threshold": 0.05,
+            "feedback_router_enabled": True,
+        }
+        sentinel_router = object()
+        pipeline = MagicMock()
+
+        with patch(
+            "agent.bridge_factory.create_default_router",
+            return_value=sentinel_router,
+        ), patch(
+            "agent.bridge_factory.SmartOrchestrator",
+            return_value=MagicMock(feedback_router=sentinel_router),
+        ) as mock_so, patch(
+            "agent.bridge_factory.SelfLearningPipeline",
+            return_value=pipeline,
+        ):
+            result = bridge_factory._try_init_pipeline(
+                sl_config=sl_config,
+                stack=stack,
+                telemetry=None,
+                experience=None,
+                meta=None,
+                active=None,
+                continual=None,
+            )
+
+        assert result is pipeline
+        call_kwargs = mock_so.call_args.kwargs
+        assert call_kwargs["open_knowledge_fallback"] is True
+        assert call_kwargs["low_score_threshold"] == 0.05
+        assert call_kwargs["feedback_router"] is sentinel_router
+        assert pipeline.feedback_router is sentinel_router
 
 
 # ---------------------------------------------------------------------------

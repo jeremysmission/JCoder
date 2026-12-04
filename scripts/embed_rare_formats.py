@@ -54,7 +54,7 @@ def main():
 
     # Initialize embedder
     os.environ.setdefault("JCODER_EMBED_DEVICE", "cuda:1")
-    embed_config = ModelConfig(name="nomic-embed-text-v2-moe", dimension=DIMENSION)
+    embed_config = ModelConfig(name="nomic-embed-text", dimension=DIMENSION)
 
     from core.embedding_engine import EmbeddingEngine
     embedder = EmbeddingEngine(config=embed_config)
