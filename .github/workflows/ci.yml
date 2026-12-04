@@ -37,7 +37,7 @@ jobs:
 
       - name: Verify learning evidence and isolated promotion gates
         run: |
-          python -m pytest tests/test_outcome_verification.py tests/test_verification_plan.py tests/test_legacy_learning_verification.py tests/test_agent_memory_verification.py tests/test_bridge_verified_outcomes.py tests/test_playbook_audit.py tests/test_playbook_cli_isolation.py tests/test_flywheel_verification.py tests/test_reference_quality.py tests/test_feedback_router.py tests/test_experience_replay.py tests/test_continual_learner.py tests/test_recursive_meta_learner.py tests/test_reflection.py -q --timeout=60
+          python -m pytest tests/test_outcome_verification.py tests/test_verification_plan.py tests/test_legacy_learning_verification.py tests/test_agent_memory_verification.py tests/test_bridge_verified_outcomes.py tests/test_playbook_audit.py tests/test_playbook_cli_isolation.py tests/test_flywheel_verification.py tests/test_reference_quality.py tests/test_feedback_router.py tests/test_experience_replay.py tests/test_continual_learner.py tests/test_recursive_meta_learner.py tests/test_reflection.py tests/test_verified_factory_lifecycle.py tests/test_verified_correction_pilot.py -q --timeout=60
         timeout-minutes: 10
 
       - name: Verify CLI entry point
