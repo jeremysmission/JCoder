@@ -102,7 +102,13 @@ def agent_attempt_fn(run_agent: Callable[[str, str], Any], workdir: str,
             iterations = int(getattr(result, "iterations", 0) or 0)
             tokens = int(getattr(result, "total_tokens", 0) or 0)
         except Exception as exc:
-            log.warning("Training attempt: %s", exc)
+            log.warning("Training attempt callback: %s", type(exc).__name__)
+            # An unavailable/interrupted agent is not a judged wrong solution.
+            # Match the gate adapter: do not grade a partial file, retry as a
+            # content repair, or distil a failure from a callback exception.
+            return Attempt(None, f"agent callback raised {type(exc).__name__}",
+                           seconds=round(time.time() - t0, 1),
+                           iterations=iterations, tokens=tokens)
         path = os.path.join(workdir, file_name)
         code = ""
         if os.path.exists(path):

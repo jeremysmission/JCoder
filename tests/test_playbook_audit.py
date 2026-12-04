@@ -184,6 +184,76 @@ def test_unknown_training_judge_does_not_teach_a_failure(tmp_path):
     assert report.inconclusive == 1 and report.failed == 0 and report.tasks == 1
 
 
+@pytest.mark.parametrize("partial_file", [False, True])
+def test_training_callback_exception_remains_unknown(tmp_path, monkeypatch, partial_file):
+    from core.playbook_train import PlaybookTrainer, agent_attempt_fn
+    import core.playbook_train as training
+
+    work = tmp_path / "scratch"
+    work.mkdir()
+    calls, distilled = [], []
+
+    def unavailable(*_args):
+        calls.append(True)
+        if partial_file:
+            (work / "solution.py").write_text("def f(xs): return 0", encoding="utf-8")
+        raise RuntimeError("private backend diagnostic must not become lesson evidence")
+
+    if partial_file:
+        def must_not_judge(*_args):
+            pytest.fail("An interrupted callback must not certify a partial artifact")
+        monkeypatch.setattr(training, "check", must_not_judge)
+
+    class Distiller:
+        def distill_attempts(self, *_args, **_kwargs):
+            distilled.append(True)
+            return []
+
+    answers = tmp_path / "answers.jsonl"
+    store = PlaybookStore(str(tmp_path / "playbook.db"))
+    trainer = PlaybookTrainer(store, Distiller(), agent_attempt_fn(unavailable, str(work)),
+                              retry=True, answers_path=str(answers))
+    report = trainer.train([task()])
+    assert report.inconclusive == 1 and report.failed == 0 and report.tasks == 1
+    assert report.fixed_on_retry == 0 and report.passed_first == 0
+    assert calls == [True] and distilled == []
+    rows = [json.loads(line) for line in answers.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["pass"] is None
+    assert "RuntimeError" in rows[0]["detail"]
+    assert "private backend diagnostic" not in rows[0]["detail"]
+
+
+@pytest.mark.parametrize("code, passed", [
+    ("def f(xs): return sum(xs)", True),
+    ("def f(xs): return 0", False),
+    (None, False),
+])
+def test_completed_training_callback_preserves_real_judge_outcome(tmp_path, code, passed):
+    from core.playbook_train import PlaybookTrainer, agent_attempt_fn
+
+    work = tmp_path / "scratch"
+    work.mkdir()
+    distilled = []
+
+    def completed(*_args):
+        if code is not None:
+            (work / "solution.py").write_text(code, encoding="utf-8")
+        return SimpleNamespace(iterations=1, total_tokens=10)
+
+    class Distiller:
+        def distill_attempts(self, *_args, **_kwargs):
+            distilled.append(True)
+            return []
+
+    trainer = PlaybookTrainer(PlaybookStore(str(tmp_path / "playbook.db")), Distiller(),
+                              agent_attempt_fn(completed, str(work)), retry=False)
+    report = trainer.train([task()])
+    assert report.inconclusive == 0
+    assert report.passed_first == int(passed)
+    assert report.failed == int(not passed)
+    assert len(distilled) == int(not passed)
+
+
 def test_gate_and_trainer_refuse_unowned_worktree_without_deleting_files(tmp_path):
     from core.playbook_gate import agent_solver
     from core.playbook_train import agent_attempt_fn
