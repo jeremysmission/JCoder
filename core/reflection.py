@@ -54,19 +54,29 @@ _ISUSE_PROMPT = (
     "Usefulness score:"
 )
 
-_SCORE_RE = re.compile(r"(?<![\w.])(10|[0-9])(?:\.(\d+))?(?!\w)")
+_SCORE_RE = re.compile(
+    r"(?:I would rate this (?:a|an)\s+|(?:score|rating)\s*:\s*)?"
+    r"(?P<value>\d+(?:\.\d+)?)"
+    r"(?:\s*(?:/|out of)\s*(?P<scale>10))?[.!]?",
+    re.IGNORECASE,
+)
 
 
 def _try_score(text: Optional[str]) -> Optional[float]:
     """Parse a 0-10 score from LLM output as 0.0-1.0; None when there is none."""
     # Digits inside a reasoning block are scratch work, not the score.
-    m = _SCORE_RE.search(strip_reasoning(text or "").strip())
+    # Judge instructions ask for one score. Do not scrape a convenient digit
+    # from an error, a negative/out-of-range score, or a multi-score narrative.
+    m = _SCORE_RE.fullmatch(strip_reasoning(text or "").strip())
     if m:
-        if m.group(2) is None:
-            return int(m.group(1)) / 10.0
+        token = m.group("value")
+        value = float(token)
+        if value > 10:
+            return None
+        if m.group("scale") is not None or "." not in token:
+            return value / 10.0
         # A decimal such as "0.8" is already a 0-1 fraction; "7.5" is 0-10.
-        value = float(m.group(0))
-        return value if value <= 1.0 else min(value, 10.0) / 10.0
+        return value if value <= 1.0 else value / 10.0
     return None
 
 
@@ -117,7 +127,7 @@ class ReflectionEngine:
             # No answer, or no evidence: there is nothing to support.
             return 0.0
         chunk_text = self._format_chunks(chunks)
-        prompt = _ISSUP_PROMPT.format(answer=answer[:300], chunks=chunk_text)
+        prompt = _ISSUP_PROMPT.format(answer=answer, chunks=chunk_text)
         raw = self.runtime.generate(
             question=prompt, context_chunks=[],
             system_prompt="You are a factual support evaluator. Output only a number.",
@@ -130,7 +140,7 @@ class ReflectionEngine:
         if not (answer or "").strip():
             # An empty answer is useless whatever a judge says about it.
             return 0.0
-        prompt = _ISUSE_PROMPT.format(question=question, answer=answer[:300])
+        prompt = _ISUSE_PROMPT.format(question=question, answer=answer)
         raw = self.runtime.generate(
             question=prompt, context_chunks=[],
             system_prompt="You are a quality evaluator. Output only a number.",

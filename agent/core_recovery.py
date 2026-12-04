@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from agent.llm_backend import ChatResponse
 from agent.session import SessionStore
+from core.outcome_verification import OutcomeEvidence
 
 
 # ---------------------------------------------------------------------------
@@ -32,7 +33,7 @@ class AgentStep:
 
 @dataclass
 class AgentResult:
-    """Final outcome of an Agent.run() call."""
+    """Loop completion; ``success`` alone does not establish task correctness."""
     success: bool
     summary: str
     steps: List[AgentStep] = field(default_factory=list)
@@ -43,6 +44,7 @@ class AgentResult:
     timed_out: bool = False
     partial_results: List[str] = field(default_factory=list)
     disabled_tools: List[str] = field(default_factory=list)
+    verification: Optional[OutcomeEvidence] = None
 
     @property
     def total_tokens(self) -> int:

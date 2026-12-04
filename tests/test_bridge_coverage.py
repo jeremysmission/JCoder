@@ -10,6 +10,7 @@ import pytest
 from unittest.mock import MagicMock, patch, PropertyMock
 from agent.bridge import AgentBridge
 from agent.core import Agent, AgentResult
+from core.outcome_verification import OutcomeEvidence
 
 
 # ---------------------------------------------------------------------------
@@ -20,7 +21,7 @@ def _mock_agent():
     return MagicMock(spec=Agent)
 
 
-def _mock_result(success=True, iterations=3, summary="Done"):
+def _mock_result(success=True, iterations=3, summary="Done", verification=None):
     r = MagicMock(spec=AgentResult)
     r.success = success
     r.iterations = iterations
@@ -29,6 +30,7 @@ def _mock_result(success=True, iterations=3, summary="Done"):
     r.steps = []
     r.total_input_tokens = 100
     r.total_output_tokens = 200
+    r.verification = verification
     return r
 
 
@@ -76,14 +78,16 @@ class TestOnTaskComplete:
         exp = MagicMock()
         exp.store.return_value = True
         bridge = AgentBridge(agent=_mock_agent(), experience_store=exp)
-        bridge.on_task_complete("test task", _mock_result())
+        bridge.on_task_complete("test task", _mock_result(verification=
+            OutcomeEvidence("passed", "fixture:protected-check", True)))
         exp.store.assert_called_once()
 
-    def test_experience_low_confidence_on_many_iterations(self):
+    def test_verified_correctness_is_separate_from_iteration_cost(self):
         exp = MagicMock()
         exp.store.return_value = True
         bridge = AgentBridge(agent=_mock_agent(), experience_store=exp)
-        bridge.on_task_complete("hard task", _mock_result(iterations=30))
+        bridge.on_task_complete("hard task", _mock_result(iterations=30, verification=
+            OutcomeEvidence("passed", "fixture:protected-check", True)))
         call_args = exp.store.call_args
         # confidence is passed positionally or by keyword
         if call_args.kwargs.get("confidence") is not None:
@@ -91,21 +95,33 @@ class TestOnTaskComplete:
         else:
             # positional: store(exp_id, query, answer, source_files, confidence)
             confidence = call_args[0][4] if len(call_args[0]) > 4 else 1.0
-        assert confidence < 1.0
+        assert confidence == 1.0
 
     def test_failure_still_stores_experience(self):
         exp = MagicMock()
         exp.store.return_value = True
         bridge = AgentBridge(agent=_mock_agent(), experience_store=exp)
-        bridge.on_task_complete("failed task", _mock_result(success=False))
+        bridge.on_task_complete("failed task", _mock_result(success=False, verification=
+            OutcomeEvidence("failed", "fixture:protected-check", True)))
         exp.store.assert_called_once()
+        assert exp.store.call_args.kwargs["negative"] is True
 
     def test_meta_cognitive_notified(self):
         meta = MagicMock()
         meta.report_outcome = MagicMock()
         bridge = AgentBridge(agent=_mock_agent(), meta_cognitive=meta)
-        bridge.on_task_complete("task", _mock_result())
+        bridge.on_task_complete("task", _mock_result(verification=
+            OutcomeEvidence("passed", "fixture:protected-check", True)))
         meta.report_outcome.assert_called_once()
+
+    @pytest.mark.parametrize("success", [True, False])
+    def test_completion_without_verification_cannot_reinforce(self, success):
+        exp, meta = MagicMock(), MagicMock()
+        bridge = AgentBridge(agent=_mock_agent(), experience_store=exp,
+                             meta_cognitive=meta)
+        bridge.on_task_complete("task", _mock_result(success=success))
+        exp.store.assert_not_called()
+        meta.report_outcome.assert_not_called()
 
     def test_module_exception_does_not_propagate(self):
         telemetry = MagicMock()

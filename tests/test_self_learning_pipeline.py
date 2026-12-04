@@ -12,6 +12,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core.self_learning_pipeline import PipelineAnswer, SelfLearningPipeline
+from core.outcome_verification import OutcomeEvidence
+
+
+def _verified_pass(*_args):
+    return OutcomeEvidence("passed", "protected-test-fixture", True)
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +71,100 @@ class TestPipelineConstruction:
         assert p.active is None
         assert p.continual is None
         assert p._query_count == 0
+
+
+class TestVerifiedLearningBoundary:
+
+    def test_legacy_high_self_score_is_not_injected_into_production_prompt(self, tmp_path):
+        from core.experience_replay import ExperienceStore
+        store = ExperienceStore(str(tmp_path / "experiences.db"))
+        store.store("legacy", "parser cache", "def old_parser():\n    return 'UNVERIFIED_EXAMPLE'\n# old confidence only", [], 0.99)
+        runtime = _mock_runtime()
+        result = _make_pipeline(runtime=runtime, experience=store).answer("parser cache")
+        assert runtime.generate.call_args.kwargs["system_prompt"] is None
+        assert result.verification.reward is None
+    @pytest.mark.parametrize("judge_score", [None, 1.0])
+    def test_unknown_outcome_never_reinforces_even_with_perfect_confidence(self, judge_score):
+        experience = MagicMock()
+        experience.retrieve.return_value = []
+        experience.format_as_examples.return_value = ""
+        stigmergy = MagicMock()
+        stigmergy.boost_scores.return_value = []
+        meta = MagicMock()
+        sig = MagicMock(query_type="explain")
+        meta.select_strategy.return_value = ("standard", sig)
+        reflection = None
+        if judge_score is not None:
+            reflection = MagicMock()
+            reflection.full_reflection.return_value = {"confidence": judge_score}
+        result = _make_pipeline(experience=experience, stigmergy=stigmergy,
+                                meta_controller=meta, reflection=reflection).answer("parser")
+        assert not result.outcome_verified
+        assert result.verification.verdict == "unknown"
+        experience.store.assert_not_called()
+        experience.update_q_value.assert_not_called()
+        stigmergy.deposit.assert_not_called()
+        meta.report_outcome.assert_not_called()
+
+    def test_verified_failure_is_negative_even_when_self_judge_is_confident(self):
+        experience = MagicMock()
+        experience.retrieve.return_value = []
+        experience.format_as_examples.return_value = ""
+        reflection = MagicMock()
+        reflection.full_reflection.return_value = {"confidence": 1.0}
+        result = _make_pipeline(experience=experience, reflection=reflection,
+            outcome_verifier=lambda *_: OutcomeEvidence("failed", "held-out-test", True)).answer("parser")
+        assert result.outcome_verified and result.verification.reward == 0.0
+        assert experience.store.call_args.kwargs["negative"] is True
+        assert experience.store.call_args.kwargs["confidence"] == 0.0
+
+    def test_verified_candidate_is_stored_raw_before_confidence_warning(self):
+        experience = MagicMock()
+        experience.retrieve.return_value = []
+        experience.format_as_examples.return_value = ""
+        reflection = MagicMock()
+        reflection.full_reflection.return_value = {"confidence": 0.0}
+        verifier = MagicMock(side_effect=_verified_pass)
+        result = _make_pipeline(experience=experience, reflection=reflection,
+                                outcome_verifier=verifier).answer("parser")
+        raw = "The answer is 42."
+        assert "not confident" in result.answer
+        assert verifier.call_args.args[1] == raw
+        assert experience.store.call_args.kwargs["answer"] == raw
+        assert experience.store.call_args.kwargs["negative"] is False
+
+    def test_only_prompt_members_receive_verified_credit(self, tmp_path):
+        from core.experience_replay import ExperienceStore
+        store = ExperienceStore(str(tmp_path / "experiences.db"))
+        answer = "def parse():\n    return 1\n# " + "long example " * 80
+        store.store("one", "parser first", answer, [], 0.9, verification=_verified_pass())
+        store.store("two", "parser second", answer, [], 0.9, verification=_verified_pass())
+        candidates = store.retrieve("parser", top_k=2)
+        _text, included = store.format_as_examples_with_ids(candidates, max_chars=1000)
+        assert len(included) == 1
+        _make_pipeline(experience=store, outcome_verifier=_verified_pass).answer("parser")
+        values = {e.exp_id: e.q_value for e in store.recent()}
+        assert values[included[0]] == pytest.approx(0.2)
+        assert values[({"one", "two"} - set(included)).pop()] == 0.0
+
+    def test_optional_replay_failure_is_reported_without_breaking_answer(self):
+        experience = MagicMock()
+        experience.retrieve.side_effect = RuntimeError("unavailable")
+        result = _make_pipeline(experience=experience).answer("parser")
+        assert result.answer == "The answer is 42."
+        assert result.module_errors["experience_retrieval"] == "RuntimeError"
+
+    def test_failed_optional_generator_falls_back_without_misattributing_reward(self):
+        meta = MagicMock()
+        meta.select_strategy.return_value = ("best_of_n", MagicMock(query_type="debug"))
+        generator = MagicMock()
+        generator.generate.side_effect = RuntimeError("judge unavailable")
+        result = _make_pipeline(meta_controller=meta, best_of_n=generator,
+                                outcome_verifier=_verified_pass).answer("parser")
+        assert result.answer == "The answer is 42."
+        assert result.selected_strategy == "best_of_n" and result.strategy_used == "standard"
+        assert result.module_errors["best_of_n"] == "RuntimeError"
+        assert meta.report_outcome.call_args.args[1:3] == ("standard", 1.0)
 
     def test_modules_stored(self):
         """All provided modules are stored on the pipeline."""
@@ -152,7 +251,8 @@ class TestAnswerMetaCognitive:
 
         p = _make_pipeline(meta_controller=meta)
         result = p.answer("Why is this crashing?")
-        assert result.strategy_used == "corrective"
+        assert result.selected_strategy == "corrective"
+        assert result.strategy_used == "standard"  # unavailable selected module
 
     def test_meta_outcome_reported(self):
         """Meta controller receives outcome report after answer."""
@@ -161,7 +261,7 @@ class TestAnswerMetaCognitive:
         sig.query_type = "explain"
         meta.select_strategy.return_value = ("standard", sig)
 
-        p = _make_pipeline(meta_controller=meta)
+        p = _make_pipeline(meta_controller=meta, outcome_verifier=_verified_pass)
         p.answer("What is a decorator?")
         meta.report_outcome.assert_called_once()
 
@@ -249,7 +349,7 @@ class TestAnswerStigmergy:
         # Return reversed order to prove reordering happens
         stigmergy.boost_scores.return_value = [("c2", 0.95), ("c1", 0.85)]
 
-        p = _make_pipeline(stigmergy=stigmergy)
+        p = _make_pipeline(stigmergy=stigmergy, outcome_verifier=_verified_pass)
         result = p.answer("test")
         stigmergy.boost_scores.assert_called_once()
         assert result.chunk_count == 2
@@ -259,7 +359,7 @@ class TestAnswerStigmergy:
         stigmergy = MagicMock()
         stigmergy.boost_scores.return_value = [("c1", 0.9), ("c2", 0.8)]
 
-        p = _make_pipeline(stigmergy=stigmergy)
+        p = _make_pipeline(stigmergy=stigmergy, outcome_verifier=_verified_pass)
         p.answer("test")
         stigmergy.deposit.assert_called_once()
 
@@ -287,8 +387,8 @@ class TestAnswerExperienceReplay:
         experience.retrieve.assert_called_once()
         experience.format_as_examples.assert_called_once()
 
-    def test_high_confidence_stored(self):
-        """High-confidence answers are stored in experience replay."""
+    def test_verified_pass_stored(self):
+        """An independent pass, not the judge confidence, permits replay."""
         experience = MagicMock()
         experience.retrieve.return_value = []
         experience.format_as_examples.return_value = ""
@@ -296,7 +396,8 @@ class TestAnswerExperienceReplay:
         reflection = MagicMock()
         reflection.full_reflection.return_value = {"confidence": 0.8}
 
-        p = _make_pipeline(experience=experience, reflection=reflection)
+        p = _make_pipeline(experience=experience, reflection=reflection,
+                           outcome_verifier=_verified_pass)
         p.answer("test")
         experience.store.assert_called_once()
 

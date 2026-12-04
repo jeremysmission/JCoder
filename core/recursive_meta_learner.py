@@ -16,7 +16,9 @@ Architecture:
   3. MetaLearner         -- feedback loop from ledger to pipeline priorities
   4. AutoPrioritizer     -- amplifies high-value, deprioritizes low-value sources
 
-Gate: Demonstrated improvement in evolution acceptance rate over 4 weeks.
+This module records caller-supplied decisions and updates selection weights.
+Weekly trends are descriptive, not independent evidence of improvement or a
+causal effect. A host must wire these weights into its actual selection loop.
 """
 
 from __future__ import annotations
@@ -200,6 +202,8 @@ class SourceValueTracker:
         if decision not in _DECISIONS:
             log.warning("Ignoring source outcome with unknown decision %r", decision)
             return
+        if not math.isfinite(improvement):
+            raise ValueError("improvement must be finite")
         conn = self._conn
         now = time.time()
         # The UPDATEs below match no row for an unregistered id; the outcome
@@ -248,7 +252,7 @@ class SourceValueTracker:
         """Get all tracked sources."""
         rows = self._conn.execute(
             "SELECT * FROM source_values WHERE total_uses >= ? "
-            "ORDER BY priority DESC, accepted_uses DESC LIMIT 500",
+            "ORDER BY priority DESC, accepted_uses DESC",
             (min_uses,),
         ).fetchall()
         return [self._row_to_source(r) for r in rows]
@@ -326,6 +330,8 @@ class StrategyTracker:
         if decision not in _DECISIONS:
             log.warning("Ignoring strategy outcome with unknown decision %r", decision)
             return
+        if not math.isfinite(improvement):
+            raise ValueError("improvement must be finite")
         conn = self._conn
         now = time.time()
         conn.execute(
@@ -335,20 +341,18 @@ class StrategyTracker:
         )
 
         if decision == "accepted":
-            # Update running average improvement.  Improvement is only
-            # recorded on acceptance, so the mean is over accepted attempts
-            # (total_attempts would also count rejections and errors).
+            # Improvement is recorded only on acceptance, so average over
+            # accepted attempts rather than all attempts. The preceding
+            # INSERT has already begun this SQLite write transaction.
             row = conn.execute(
                 "SELECT accepted, avg_improvement FROM strategy_records "
                 "WHERE strategy_id = ?", (strategy_id,),
             ).fetchone()
             if row:
-                n = row[0]
-                old_avg = row[1]
+                n, old_avg = row
                 new_avg = (old_avg * n + improvement) / (n + 1) if n > 0 else improvement
             else:
                 new_avg = improvement
-
             conn.execute(
                 "UPDATE strategy_records SET total_attempts = total_attempts + 1, "
                 "accepted = accepted + 1, avg_improvement = ?, "
@@ -382,7 +386,7 @@ class StrategyTracker:
     def get_strategies(self) -> List[StrategyRecord]:
         """Get all tracked strategies."""
         rows = self._conn.execute(
-            "SELECT * FROM strategy_records ORDER BY weight DESC LIMIT 200",
+            "SELECT * FROM strategy_records ORDER BY weight DESC",
         ).fetchall()
         return [self._row_to_strategy(r) for r in rows]
 
@@ -635,7 +639,9 @@ class RecursiveMetaLearner:
         improvement: float = 0.0,
     ) -> None:
         """Record an evolution outcome for meta-learning."""
-        for sid in source_ids:
+        if not math.isfinite(improvement):
+            raise ValueError("improvement must be finite")
+        for sid in dict.fromkeys(source_ids):
             self._sources.record_outcome(sid, decision, improvement)
         self._strategies.record_outcome(strategy_id, decision, improvement)
 
@@ -681,7 +687,10 @@ class RecursiveMetaLearner:
 
     def snapshot_week(self, week_num: int, total: int, accepted: int) -> WeeklySnapshot:
         """Record a weekly acceptance rate snapshot."""
-        rate = accepted / max(total, 1)
+        if (any(isinstance(v, bool) or not isinstance(v, int) for v in (week_num, total, accepted))
+                or week_num < 0 or total <= 0 or not 0 <= accepted <= total):
+            raise ValueError("weekly counts require total > 0 and 0 <= accepted <= total")
+        rate = accepted / total
         top_sources = [s.source_id for s in self.get_source_rankings()[:5]]
         top_strats = [s.strategy_id for s in self.get_strategy_rankings()[:5]]
 

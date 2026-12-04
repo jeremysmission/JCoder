@@ -36,11 +36,14 @@ class QueryEvent:
     chunk_scores: List[float] = field(default_factory=list)
     source_files: List[str] = field(default_factory=list)
     answer_snippet: str = ""
-    confidence: float = 0.0
+    confidence: Optional[float] = None  # None means unmeasured, not failure.
     reflection_relevant: float = 0.0
     reflection_supported: float = 0.0
     reflection_useful: float = 0.0
     feedback: Optional[str] = None  # "good" | "bad" | None
+    outcome_verdict: str = "unknown"
+    verifier_id: str = ""
+    outcome_independent: bool = False
 
 
 def _close_connections(conns: list, lock: threading.Lock) -> None:
@@ -139,6 +142,14 @@ class TelemetryStore:
                 CREATE INDEX IF NOT EXISTS idx_events_ts
                 ON query_events(timestamp)
             """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(query_events)")}
+            for name, declaration in {
+                "outcome_verdict": "TEXT NOT NULL DEFAULT 'unknown'",
+                "verifier_id": "TEXT NOT NULL DEFAULT ''",
+                "outcome_independent": "INTEGER NOT NULL DEFAULT 0",
+            }.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE query_events ADD COLUMN {name} {declaration}")
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_events_confidence
                 ON query_events(confidence)
@@ -154,8 +165,8 @@ class TelemetryStore:
                  generation_latency_ms, chunk_ids_json, chunk_scores_json,
                  source_files_json, answer_snippet, confidence,
                  reflection_relevant, reflection_supported, reflection_useful,
-                 feedback)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 feedback, outcome_verdict, verifier_id, outcome_independent)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 event.query_id, event.query_text, event.timestamp,
                 event.retrieval_latency_ms, event.generation_latency_ms,
@@ -168,6 +179,7 @@ class TelemetryStore:
                 event.reflection_supported,
                 event.reflection_useful,
                 event.feedback,
+                event.outcome_verdict, event.verifier_id, int(event.outcome_independent),
             ))
             conn.commit()
 
@@ -239,7 +251,11 @@ class TelemetryStore:
                     SUM(CASE WHEN feedback='good' OR feedback LIKE 'good:%'
                              THEN 1 ELSE 0 END) as good,
                     SUM(CASE WHEN feedback='bad' OR feedback LIKE 'bad:%'
-                             THEN 1 ELSE 0 END) as bad
+                             THEN 1 ELSE 0 END) as bad,
+                    COUNT(confidence) as measured_confidence_count,
+                    SUM(CASE WHEN outcome_independent=1 AND TRIM(verifier_id)<>''
+                             AND outcome_verdict IN ('passed','failed') THEN 1 ELSE 0 END)
+                             as verified_outcomes
                 FROM query_events
             """)
             row = cur.fetchone()
@@ -252,6 +268,9 @@ class TelemetryStore:
             "avg_generation_ms": round(row[3] or 0, 1),
             "feedback_good": row[4] or 0,
             "feedback_bad": row[5] or 0,
+            "measured_confidence_count": row[6] or 0,
+            "verified_outcomes": row[7] or 0,
+            "unknown_outcomes": row[0] - (row[7] or 0),
         }
 
     def _query_by_confidence(self, op: str, threshold: float,
@@ -278,11 +297,13 @@ class TelemetryStore:
             chunk_scores=json.loads(row[6]) if row[6] else [],
             source_files=json.loads(row[7]) if row[7] else [],
             answer_snippet=row[8] or "",
-            confidence=row[9] or 0.0,
+            confidence=row[9],
             reflection_relevant=row[10] or 0.0,
             reflection_supported=row[11] or 0.0,
             reflection_useful=row[12] or 0.0,
             feedback=row[13],
+            outcome_verdict=row[14], verifier_id=row[15],
+            outcome_independent=bool(row[16]),
         )
 
     MAX_ROWS = 100_000

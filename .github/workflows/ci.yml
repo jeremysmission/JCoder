@@ -35,6 +35,11 @@ jobs:
           python -m pytest tests/test_bridge.py tests/test_cascade.py tests/test_cascade_runner.py tests/test_code_tree.py tests/test_config_loader.py tests/test_config_fallback.py tests/test_concentration_rotation.py tests/test_best_of_n.py tests/test_smart_orchestrator.py tests/test_bridge_cascade_wiring.py tests/test_gui_cli_bridge.py tests/test_meta_cognitive.py tests/test_path_portability_scripts.py tests/test_eval_fn_wiring.py tests/test_retrieval_engine.py tests/test_web_tools.py tests/test_self_learning_pipeline.py tests/test_sanitizer_formats.py tests/test_source_scorer.py tests/test_adversarial_self_play.py tests/test_adversarial_training.py tests/test_ast_fts5_builder.py tests/test_autonomous_research_lab.py tests/test_burst_pipeline.py tests/test_claim_verifier.py tests/test_chunk_determinism.py tests/test_synthesis_matrix.py tests/test_surrogate_scorer.py tests/test_run_download_queue.py tests/test_runtime.py tests/test_weekly_scraper.py tests/test_weekly_subjects.py tests/test_eval_smoke.py tests/test_harness_stress.py tests/test_forge_feed.py -q --timeout=60
         timeout-minutes: 10
 
+      - name: Verify learning evidence and isolated promotion gates
+        run: |
+          python -m pytest tests/test_outcome_verification.py tests/test_verification_plan.py tests/test_legacy_learning_verification.py tests/test_bridge_verified_outcomes.py tests/test_playbook_audit.py tests/test_playbook_cli_isolation.py tests/test_flywheel_verification.py tests/test_reference_quality.py tests/test_feedback_router.py tests/test_experience_replay.py tests/test_continual_learner.py tests/test_recursive_meta_learner.py tests/test_reflection.py -q --timeout=60
+        timeout-minutes: 10
+
       - name: Verify CLI entry point
         run: |
           python -m jcoder --help || python main.py --help

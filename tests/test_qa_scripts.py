@@ -2036,7 +2036,7 @@ def test_model_code_failures_are_still_reported(monkeypatch):
     monkeypatch.setitem(sys.modules, "httpx", _fake_httpx({"response": answer}, []))
     challenge = mod.Challenge(
         challenge_id="qa_fail", title="Probe", description="d", difficulty="hard",
-        category="qa", test_code="probe()\nprint('PASS')\n", expected_function="probe",
+        category="qa", test_code="assert probe() is None\nprint('PASS')\n", expected_function="probe",
     )
     result = mod.run_challenge(challenge, model="qa-model")
     assert result["passed"] is False

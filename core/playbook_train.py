@@ -30,7 +30,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from collections import defaultdict
@@ -50,7 +49,7 @@ RETRY_TEMPLATE = (
 
 @dataclass
 class Attempt:
-    ok: bool
+    ok: Optional[bool]
     detail: str
     code: str = ""
     seconds: float = 0.0
@@ -68,10 +67,12 @@ class TrainReport:
     fixed_on_retry: int = 0
     failed: int = 0
     lessons_added: List[str] = field(default_factory=list)
+    inconclusive: int = 0
 
     def line(self) -> str:
         return (f"{self.tasks} tasks: {self.passed_first} passed first time, "
-                f"{self.fixed_on_retry} fixed after feedback, {self.failed} failed; "
+                f"{self.fixed_on_retry} fixed after feedback, {self.failed} failed, "
+                f"{self.inconclusive} unverified; "
                 f"{len(self.lessons_added)} lesson(s) written "
                 f"({', '.join(self.lessons_added) or 'none'})")
 
@@ -84,10 +85,12 @@ def agent_attempt_fn(run_agent: Callable[[str, str], Any], workdir: str,
     starts from an empty folder; a retry keeps the folder (the agent fixes
     its own file) and is told what the judge saw.
     """
+    from core.playbook_scratch import PlaybookScratch
+    scratch = PlaybookScratch(workdir)
+
     def attempt(task: GateTask, lessons_text: str, feedback: str = "") -> Attempt:
-        os.makedirs(workdir, exist_ok=True)
         if not feedback:
-            _empty(workdir)
+            scratch.reset()
             text = (f"{task.prompt()}\n\nWrite the solution to {file_name} in the "
                     f"current folder, then finish.")
         else:
@@ -110,18 +113,6 @@ def agent_attempt_fn(run_agent: Callable[[str, str], Any], workdir: str,
     return attempt
 
 
-def _empty(folder: str) -> None:
-    for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-
-
 def frontier(results: Iterable[Dict[str, Any]], low: float = 0.2,
              high: float = 0.8) -> Dict[str, float]:
     """Task ids whose pass rate in earlier results lies in [low, high].
@@ -131,6 +122,8 @@ def frontier(results: Iterable[Dict[str, Any]], low: float = 0.2,
     """
     tally: Dict[str, List[int]] = defaultdict(lambda: [0, 0])
     for row in results:
+        if type(row.get("pass")) is not bool or row.get("attempt") == "retry":
+            continue
         tally[str(row["task"])][0] += int(bool(row["pass"]))
         tally[str(row["task"])][1] += 1
     return {task: p / n for task, (p, n) in tally.items() if n and low <= p / n <= high}
@@ -171,6 +164,10 @@ class PlaybookTrainer:
         first = self.attempt(task, lessons_text)
         self._save(task, first, "first", lessons_text)
         report.tasks += 1
+        if first.ok is None:
+            report.inconclusive += 1
+            self.progress(f"{task.task_id}: unverified ({first.detail})")
+            return []
         if first.ok:
             report.passed_first += 1
             self.progress(f"{task.task_id}: passed ({first.seconds:.0f}s)")
@@ -180,6 +177,10 @@ class PlaybookTrainer:
             second = self.attempt(task, lessons_text, feedback=first.detail)
             self._save(task, second, "retry", lessons_text)
             attempts.append(second)
+        if attempts[-1].ok is None:
+            report.inconclusive += 1
+            self.progress(f"{task.task_id}: retry unverified")
+            return []
         if attempts[-1].ok:
             report.fixed_on_retry += 1
         else:
@@ -187,6 +188,9 @@ class PlaybookTrainer:
         added = []
         for lesson in self.distiller.distill_attempts(
                 task.prompt(), [a.as_dict() for a in attempts], source=self.source):
+            for evidence in lesson.evidence:
+                evidence["task_id"] = task.task_id
+                evidence["task_fingerprint"] = task.fingerprint()
             kept = self.store.add(lesson)
             if kept is not None:
                 added.append(kept.label)

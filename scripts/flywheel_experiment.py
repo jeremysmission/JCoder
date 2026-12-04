@@ -1,10 +1,11 @@
 """
-Flywheel Experiment — Proving Self-Improvement Works
+Flywheel Experiment — Sequential Learning Diagnostic
 =====================================================
 Uses Claude (strong model) to generate frontier-difficulty challenges
 for the learner model: the model the active model server serves (the bank
 was calibrated on phi4:14b). Measures whether the learning cycle produces
-genuine improvement on UNSEEN problems of equal difficulty.
+attempts on two manually written banks. Their difficulty is not independently
+calibrated; a score difference alone does not establish learning efficacy.
 
 Protocol:
   1. Generate Bank A (20 hard challenges) — calibrated to the learner's frontier
@@ -12,7 +13,7 @@ Protocol:
   3. Analyze failures → study weak patterns → update experience replay
   4. Generate Bank B (20 NEW hard challenges, same difficulty, different problems)
   5. The learner attempts Bank B → post-learning score
-  6. Delta = Bank B score - Bank A score (must be positive for real improvement)
+  6. Report Bank B minus Bank A as a descriptive difference, with unknown checks
 
 Key anti-contamination measures:
   - Bank A and Bank B are COMPLETELY DIFFERENT problems
@@ -24,6 +25,7 @@ Key anti-contamination measures:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -38,6 +40,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 from core.llm_text import strip_reasoning
+from core.outcome_verification import OutcomeEvidence
 from scripts.provider_cli import (
     PROVIDER_MAX_TOKENS, add_provider_arguments, resolve_chat_target,
 )
@@ -367,9 +370,12 @@ def run_challenge(challenge: Challenge, model: Optional[str] = None,
     except Exception as exc:
         return {
             "challenge_id": challenge.challenge_id,
+            "title": challenge.title,
+            "category": challenge.category,
             "passed": False,
             "error": f"Generation failed: {exc}",
             "gen_time": time.time() - t0,
+            "verification": OutcomeEvidence(details="Generation failed; no check executed").to_dict(),
         }
 
     # Extract code from response (strip markdown fences)
@@ -379,25 +385,27 @@ def run_challenge(challenge: Challenge, model: Optional[str] = None,
     elif "```" in code:
         code = code.split("```")[1].split("```")[0]
 
-    # Execute: solution + test code
-    full_code = code.strip() + "\n\n" + challenge.test_code.strip()
-
+    # Lazy import: playbook_gate.default_tasks imports these challenge banks.
+    # Reuse its protected oracle instead of trusting candidate stdout/exit(0).
+    from core.playbook_gate import GateTask, check
+    task = GateTask(challenge.challenge_id, challenge.title, challenge.description,
+                    challenge.test_code, challenge.expected_function, challenge.category)
     try:
-        # Model-written code: isolated interpreter (python -I), throwaway
-        # working directory, environment without the caller's variables.
-        # It used to run with ``python -c`` in this process's cwd with the
-        # full environment (API keys readable, repo importable).
-        result = run_isolated(full_code, timeout_s=10)
-        passed = result.returncode == 0 and "PASS" in result.stdout
-        error = result.stderr.strip() if not passed else ""
-        if not passed and not error:
-            error = result.stdout.strip()
+        verdict, detail = check(code.strip(), task, timeout_s=10)
     except subprocess.TimeoutExpired:
-        passed = False
-        error = "Execution timed out (10s)"
+        verdict, detail = None, "Execution timed out (10s)"
     except Exception as exc:
-        passed = False
-        error = str(exc)
+        verdict, detail = None, f"Check unavailable: {type(exc).__name__}"
+    verification = OutcomeEvidence(
+        "passed" if verdict is True else "failed" if verdict is False else "unknown",
+        "host:core.playbook_gate.check:" + task.fingerprint(),
+        independent=verdict is not None, details=detail,
+        artifacts=("candidate:sha256:" + hashlib.sha256(code.strip().encode("utf-8")).hexdigest(),),
+    )
+    passed = verdict is True
+    error = "" if passed else detail
+    if "missing entrypoint" in error:
+        error = f"Expected {challenge.expected_function} is not defined as a callable. " + error
 
     return {
         "challenge_id": challenge.challenge_id,
@@ -407,9 +415,10 @@ def run_challenge(challenge: Challenge, model: Optional[str] = None,
         "error": error[:500],
         "gen_time": gen_time,
         "code_length": len(code),
-        "code": code.strip()[:5000],
+        "code": code.strip(),
         "had_lessons": bool(lesson_context),
         "bank": challenge.bank,
+        "verification": verification.to_dict(),
     }
 
 
@@ -435,7 +444,7 @@ def run_experiment(
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
-    print("FLYWHEEL EXPERIMENT: Does self-improvement work?")
+    print("FLYWHEEL EXPERIMENT: Sequential Learning Diagnostic")
     print("=" * 60)
 
     # Phase 1: Bank A baseline
@@ -453,7 +462,8 @@ def run_experiment(
 
     # Phase 2: Analyze failures and learn
     print(f"\n[Phase 2] Analyzing failures...")
-    failures = [r for r in bank_a_results if not r["passed"]]
+    failures = [r for r in bank_a_results
+                if OutcomeEvidence(**r.get("verification", {})).reward == 0.0]
     print(f"  {len(failures)} failures to learn from:")
     for f in failures:
         print(f"    {f['challenge_id']} ({f['category']}): {f['error'][:80]}")
@@ -471,8 +481,9 @@ def run_experiment(
         by_id = {c.challenge_id: c for c in BANK_A}
         for r in bank_a_results:
             code = r.get("code", "")
-            if not code:
-                continue  # generation failed: there is no attempt to learn from
+            evidence = OutcomeEvidence(**r.get("verification", {}))
+            if not code or evidence.reward is None:
+                continue  # unmeasured attempts are not negative correctness examples
             c = by_id[r["challenge_id"]]
             lessons.store_attempt(
                 challenge_description=c.description,
@@ -507,6 +518,7 @@ def run_experiment(
                 category=r.get("category", ""),
                 error=r.get("error", ""),
                 metadata={"challenge_id": r["challenge_id"], "error": r.get("error", "")},
+                verification=OutcomeEvidence(**r.get("verification", {})),
             )
             router.route(outcome)
         print(f"  Routed {len(bank_a_results)} outcomes to feedback router")
@@ -530,7 +542,7 @@ def run_experiment(
     delta = bank_b_score - bank_a_score
     print(f"\n{'=' * 60}")
     print(f"RESULT: Bank A={bank_a_score:.0%} -> Bank B={bank_b_score:.0%} (delta: {delta:+.0%})")
-    print(f"Improved: {'YES' if delta > 0 else 'NO' if delta == 0 else 'REGRESSED'}")
+    print("Sequential bank difference only; no matched Bank B control was run.")
     print(f"{'=' * 60}")
 
     report = {
@@ -540,6 +552,11 @@ def run_experiment(
         "bank_a_score": bank_a_score,
         "bank_b_score": bank_b_score,
         "delta": delta,
+        "bank_a_unknown": sum(not r.get("verification") or
+                              r["verification"]["verdict"] == "unknown" for r in bank_a_results),
+        "bank_b_unknown": sum(not r.get("verification") or
+                              r["verification"]["verdict"] == "unknown" for r in bank_b_results),
+        "interpretation": "Descriptive sequential-bank difference; no matched control or calibrated difficulty.",
         "lessons_stored": lessons_stored,
         "bank_b_with_lessons": sum(1 for r in bank_b_results if r.get("had_lessons")),
         "bank_a_results": bank_a_results,

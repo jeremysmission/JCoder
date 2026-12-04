@@ -38,6 +38,16 @@ def _sample_chunks():
 
 class TestExtractScore:
 
+    @pytest.mark.parametrize("text", ["-1", "11", "10.5", "1e3", "error 503", "3 files checked; score: 9", "8 then revised to 2"])
+    def test_invalid_verdict_is_not_mined_for_valid_digits(self, text):
+        from core.reflection import _try_score
+        assert _try_score(text) is None
+
+    def test_explicit_denominator_disambiguates_decimal_scale(self):
+        from core.reflection import _try_score
+        assert _try_score("0.8/10") == pytest.approx(0.08)
+        assert _try_score("Score: 0.8") == pytest.approx(0.8)
+
     def test_single_digit(self):
         assert _extract_score("7") == 0.7
 
@@ -86,6 +96,12 @@ class TestScoreRelevance:
 # ---------------------------------------------------------------------------
 
 class TestScoreSupport:
+
+    def test_judge_sees_unsupported_tail_after_long_correct_prefix(self):
+        rt = _mock_runtime("0")
+        answer = "This prefix is supported. " * 30 + "UNSUPPORTED_TAIL_CLAIM"
+        ReflectionEngine(rt).score_support(answer, _sample_chunks())
+        assert "UNSUPPORTED_TAIL_CLAIM" in rt.generate.call_args.kwargs["question"]
 
     def test_returns_score(self):
         rt = _mock_runtime("9")

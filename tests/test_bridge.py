@@ -13,6 +13,7 @@ import pytest
 from agent.bridge import AgentBridge, create_wired_agent, _summarize_args
 from agent.core import AgentResult, AgentStep
 import agent.bridge_factory as bridge_factory
+from core.outcome_verification import OutcomeEvidence
 
 
 # ---------------------------------------------------------------------------
@@ -27,6 +28,7 @@ def _make_result(
     elapsed_s: float = 2.5,
     input_tokens: int = 500,
     output_tokens: int = 200,
+    verified: bool = True,
 ) -> AgentResult:
     return AgentResult(
         success=success,
@@ -36,6 +38,8 @@ def _make_result(
         total_output_tokens=output_tokens,
         total_elapsed_s=elapsed_s,
         iterations=iterations,
+        verification=(OutcomeEvidence("passed" if success else "failed",
+                                      "unit-test-oracle", True) if verified else None),
     )
 
 

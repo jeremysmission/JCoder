@@ -153,6 +153,18 @@ class TestChallengeGeneration:
 
 class TestJudging:
 
+    @pytest.mark.parametrize("verdict", ["42", "The answer returns 42", "-1", "10.5", "7 or 8"])
+    def test_invalid_judge_number_cannot_approve_answer(self, tmp_path, verdict):
+        asp = AdversarialSelfPlay(runtime=_mock_runtime(verdict),
+                                 answer_fn=_mock_answer_fn(),
+                                 db_path=str(tmp_path / "play.db"))
+        challenge = Challenge(challenge_id="invalid", game="hardness",
+                              question="What does foo return?", expected_behavior="7",
+                              difficulty=0.5, source_context="code")
+        with pytest.raises(ValueError, match="unparseable judge"):
+            asp._judge_hardness(challenge, "confident wrong answer")
+        assert asp._refusal_score(challenge, "confident wrong answer") is None
+
     def test_trick_refusal_detected(self, tmp_path):
         db = str(tmp_path / "play.db")
         asp = AdversarialSelfPlay(

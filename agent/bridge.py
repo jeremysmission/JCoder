@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib, logging, time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from agent.core import Agent, AgentResult
+from core.outcome_verification import OutcomeEvidence, OutcomeVerifier, evaluate_outcome, verified_reward
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +81,8 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                  learned_context: bool = False,
                  playbook: Optional[Any] = None,
                  distiller: Optional[Any] = None,
-                 playbook_in_prompt: bool = True):
+                 playbook_in_prompt: bool = True,
+                 outcome_verifier: Optional[OutcomeVerifier] = None):
         self.agent = agent
         # core.learning_digest.CycleMarker: when the last study cycle ran.
         self.cycle_marker = cycle_marker
@@ -91,6 +93,7 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
         self.playbook = playbook
         self.distiller = distiller
         self.playbook_in_prompt = bool(playbook_in_prompt)
+        self.outcome_verifier = outcome_verifier
         self._playbook_shown: List[int] = []
         self.telemetry = telemetry
         self.experience = experience_store
@@ -113,6 +116,11 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
 
     def on_task_complete(self, task: str, result: AgentResult) -> None:
         """Called after agent finishes. Feeds data back to self-learning."""
+        evidence = getattr(result, "verification", None)
+        if self.outcome_verifier is not None or not isinstance(evidence, OutcomeEvidence):
+            evidence = evaluate_outcome(self.outcome_verifier, task, result)
+        result.verification = evidence
+        reward = verified_reward(evidence)
         tid = hashlib.sha256(f"{task}:{time.time()}".encode()).hexdigest()[:12]
         # Telemetry
         if self.telemetry and QueryEvent:
@@ -122,19 +130,19 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                     generation_latency_ms=result.total_elapsed_s * 1000,
                     chunk_ids=[s.tool_name for s in result.steps],
                     answer_snippet=result.summary[:500],
-                    confidence=1.0 if result.success else 0.0))
+                    confidence=reward, outcome_verdict=evidence.verdict,
+                    verifier_id=evidence.verifier_id,
+                    outcome_independent=evidence.independent))
             except Exception as exc: log.warning("Telemetry: %s", exc)
         # Experience replay (successes and failures)
-        if self.experience:
+        if self.experience and reward is not None:
             try:
-                confidence = 1.0 if result.success else 0.0
-                if result.success and result.iterations > 5:
-                    confidence = max(0.3, 1.0 - (result.iterations / 50.0))
-                if result.success:
+                confidence = reward
+                if reward == 1.0:
                     stored = self.experience.store(
                         exp_id=tid, query=task, answer=result.summary,
                         source_files=self._extract_source_files(result),
-                        confidence=confidence)
+                        confidence=confidence, verification=evidence)
                 else:
                     # negative=True: kept as a failure (never served as an
                     # example to imitate) and exempt from the quality gate,
@@ -143,7 +151,7 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                         exp_id=tid, query=task,
                         answer=f"[FAIL] {result.summary}",
                         source_files=self._extract_source_files(result),
-                        confidence=confidence, negative=True)
+                        confidence=confidence, negative=True, verification=evidence)
                 if stored is False:
                     # The store has its own quality gate (minimum confidence,
                     # length, code-like content); say so instead of assuming
@@ -152,29 +160,28 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                               "quality gate): confidence=%.2f", confidence)
             except Exception as exc: log.warning("Experience: %s", exc)
         # Meta-cognitive outcome
-        if self.meta and hasattr(self.meta, "report_outcome"):
+        if reward is not None and self.meta and hasattr(self.meta, "report_outcome"):
             try:
                 # "agent" is a bookkeeping arm of its own: the tool loop is
                 # not one of the pipeline strategies the controller samples,
                 # so its outcome must not be credited to any of those.
                 self.meta.report_outcome(task, "agent",
-                    1.0 if result.success else 0.0,
+                    reward,
                     latency_ms=result.total_elapsed_s * 1000)
             except Exception as exc: log.warning("Meta-cog: %s", exc)
         # Active learner (borderline tasks get frontier scoring)
         if self.active and hasattr(self.active, "score_queries"):
             try:
-                conf = 1.0 if result.success else 0.0
-                if result.success and result.iterations > 5:
-                    conf = max(0.3, 1.0 - (result.iterations / 50.0))
-                self.active.score_queries([task], [conf])
+                # Missing evidence is an unresolved candidate, not an observed
+                # failure or a fabricated high-confidence success.
+                self.active.score_queries([task], None if reward is None else [reward])
             except Exception as exc: log.warning("Active learner: %s", exc)
         # Agent memory (store successful task results for future recall)
-        if self.memory and hasattr(self.memory, "ingest_task_result"):
+        if reward == 1.0 and self.memory and hasattr(self.memory, "ingest_task_result"):
             try:
                 self.memory.ingest_task_result(task=task, result=result)
             except Exception as exc: log.warning("Agent memory: %s", exc)
-        if self.procedural_memory and ProceduralExperience is not None:
+        if reward is not None and self.procedural_memory and ProceduralExperience is not None:
             try:
                 # Keyed by the task alone.  The key used to include the
                 # result summary, which is not known before a run, so
@@ -188,15 +195,16 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                         state_hash=state_hash,
                         action=tool_sequence(result),
                         outcome=result.summary,
-                        success=result.success,
+                        success=reward == 1.0,
                         metadata={"iterations": result.iterations,
-                                  "tokens": result.total_input_tokens + result.total_output_tokens},
+                                  "tokens": result.total_input_tokens + result.total_output_tokens,
+                                  "verification": evidence.to_dict()},
                     )
                 )
             except Exception as exc:
                 log.warning("Procedural memory: %s", exc)
         # Quality-diversity archive
-        if self.qd_archive and QDSolution is not None and compute_behavior is not None:
+        if reward is not None and self.qd_archive and QDSolution is not None and compute_behavior is not None:
             try:
                 sig = classify_query(task) if classify_query else None
                 if sig:
@@ -208,9 +216,7 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                         # confidence, and the outcome is already the fitness.
                         retrieval_confidence=AGENT_RETRIEVAL_CONFIDENCE,
                     )
-                    fitness = 1.0 if result.success else 0.0
-                    if result.success and result.iterations > 5:
-                        fitness = max(0.3, 1.0 - (result.iterations / 50.0))
+                    fitness = reward
                     self.qd_archive.add(QDSolution(
                         config={"strategy": "agent",
                                 "iterations": result.iterations},
@@ -297,7 +303,7 @@ class AgentBridge(BridgeStrategyMixin, BridgeLearningMixin, BridgePlaybookMixin)
                     self.telemetry.log(QueryEvent(
                         query_id=qid, query_text=f"[rag_tool] {query[:450]}",
                         timestamp=t0, retrieval_latency_ms=(time.time() - t0) * 1000,
-                        answer_snippet=(answer or "")[:500], confidence=0.5))
+                        answer_snippet=(answer or "")[:500], confidence=None))
                 except Exception as exc: log.debug("RAG telemetry: %s", exc)
             return answer
         return wrapped

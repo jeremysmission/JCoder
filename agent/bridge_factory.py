@@ -88,7 +88,7 @@ except ImportError: ReflectionEngine = None  # type: ignore[assignment,misc]
 # ---------------------------------------------------------------------------
 
 def create_wired_agent(config: Optional[Any] = None, backend: Optional[Any] = None,
-                       working_dir: str = ".") -> Tuple[Agent, AgentBridge]:
+                       working_dir: str = ".", outcome_verifier=None) -> Tuple[Agent, AgentBridge]:
     """Create an Agent fully wired to self-learning. Returns (agent, bridge).
 
     Delegates to config_loader.build_agent_from_config() for the canonical
@@ -179,6 +179,7 @@ def create_wired_agent(config: Optional[Any] = None, backend: Optional[Any] = No
                          cycle_marker=_cycle_marker(),
                          learned_context=bool(sl_config.get("learned_context", False)),
                          playbook_in_prompt=bool(sl_config.get("playbook_in_prompt", True)),
+                         outcome_verifier=outcome_verifier,
                          **_try_init_playbook(sl_config, stack.get("backend"), recency))
     if bridge.playbook is not None and stack.get("tools") is not None:
         stack["tools"]._playbook = bridge.playbook   # the lesson_evidence tool

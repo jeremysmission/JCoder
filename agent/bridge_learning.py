@@ -75,7 +75,8 @@ class BridgeLearningMixin:
 
     # --- What is new -------------------------------------------------------
 
-    def whats_new(self, since: Any = None, per_source: int = 5) -> List[Any]:
+    def whats_new(self, since: Any = None, per_source: int = 5,
+                  verified_only: bool = False) -> List[Any]:
         """Newest findings across the agent's learning stores, newest first.
 
         ``since`` defaults to the time of the last finished cycle
@@ -98,15 +99,18 @@ class BridgeLearningMixin:
             meta=self.meta,
             digests=getattr(pipeline, "rapid_digest", None),
             per_source=per_source,
+            verified_only=verified_only,
         )
 
-    def whats_new_text(self, since: Any = None, max_chars: int = 1500) -> str:
+    def whats_new_text(self, since: Any = None, max_chars: int = 1500,
+                      verified_only: bool = False) -> str:
         """``whats_new`` as a short dated list ("" when nothing is new)."""
         from core.learning_digest import format_whats_new
 
         if since is None and getattr(self, "cycle_marker", None) is not None:
             since = self.cycle_marker.last()
-        return format_whats_new(self.whats_new(since), since, max_chars=max_chars)
+        return format_whats_new(self.whats_new(since, verified_only=verified_only),
+                               since, max_chars=max_chars)
 
     def mark_cycle(self) -> None:
         """Record that a self-improvement cycle (study, autopilot) finished,
@@ -130,7 +134,8 @@ class BridgeLearningMixin:
         if not memory or not hasattr(memory, "recall_ranked"):
             return []
         try:
-            return memory.recall_ranked(memory.state_key(task), max_results=max_results)
+            return memory.recall_ranked(memory.state_key(task), max_results=max_results,
+                                        verified_only=True)
         except Exception as exc:
             log.warning("Procedural recall: %s", exc)
             return []
@@ -153,7 +158,7 @@ class BridgeLearningMixin:
         if self.experience and hasattr(self.experience, "format_as_examples"):
             try:
                 hits = self.experience.retrieve(
-                    task, top_k=2, include_failures=True)
+                    task, top_k=2, include_failures=True, verified_only=True)
                 hits = [h for h in hits
                         if getattr(h, "score", 0.0) >= LEARNED_CONTEXT_MIN_SCORE]
                 text = self.experience.format_as_examples(hits, max_chars=room // 2)
@@ -167,7 +172,7 @@ class BridgeLearningMixin:
         if procedures:
             lines = ["Earlier runs of this same task:"]
             for exp in procedures:
-                verdict = "worked" if exp.success else "did NOT work"
+                verdict = "worked" if exp.verification.reward == 1.0 else "did NOT work"
                 lines.append(
                     f"- {describe_time(exp.timestamp or None)}: {exp.action} "
                     f"{verdict} -- {' '.join(str(exp.outcome).split())[:200]}")
@@ -177,7 +182,7 @@ class BridgeLearningMixin:
                 room -= len(text)
 
         if include_whats_new and room > 200:
-            text = self.whats_new_text(max_chars=room)
+            text = self.whats_new_text(max_chars=room, verified_only=True)
             if text:
                 parts.append(text)
 

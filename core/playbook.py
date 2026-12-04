@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from core.learning_recency import RecencyPolicy, describe_time
+from core.playbook_provenance import origin_keys
 
 PROBATION, ACTIVE, RETIRED = "probation", "active", "retired"
 STATUSES = (PROBATION, ACTIVE, RETIRED)
@@ -53,6 +54,9 @@ MAX_EVIDENCE_PER_LESSON = 5
 REVIEW_AFTER_USES = 5          # a lesson used this often ...
 REVIEW_SUCCESS_RATE = 0.3      # ... with fewer successes goes back on probation
 RULE_MIN_CHARS, RULE_MAX_CHARS = 15, 240
+PROMPT_HEADER = ("Playbook: candidate rules from earlier runs, activated by a gate or "
+                 "owner review. Apply only when relevant; exposure is not proof of benefit. "
+                 "Call lesson_evidence with an id (e.g. L3) to inspect its evidence.\n")
 
 _STOP = frozenset(
     "a an and are as at be before by can do does for from has have if in into "
@@ -83,6 +87,12 @@ def similarity(a: str, b: str) -> float:
     return len(wa & wb) / len(wa | wb)
 
 
+def _negative(text: str) -> tuple:
+    # Jaccard overlap alone merges "run tests" and "do not run tests".
+    return tuple(word for word in re.findall(r"[a-z]+", text.lower()) if word in
+                 {"not", "no", "never", "without", "avoid", "disable", "skip"})
+
+
 @dataclass
 class Lesson:
     """One rule, where it applies, and what it was learned from."""
@@ -100,6 +110,9 @@ class Lesson:
     successes: int = 0                  # of those, runs that succeeded
     gate_note: str = ""                 # last gate verdict, in words
     evidence: List[Dict[str, Any]] = field(default_factory=list)
+    verified_uses: int = 0
+    verified_successes: int = 0
+    origins_complete: bool = False
 
     @property
     def label(self) -> str:
@@ -146,11 +159,38 @@ class PlaybookStore:
                 )""")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_lessons_status "
                          "ON lessons(status, scope)")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(lessons)")}
+            for name in ("verified_uses", "verified_successes"):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE lessons ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+            if "origins_complete" not in columns:
+                conn.execute("ALTER TABLE lessons ADD COLUMN origins_complete INTEGER NOT NULL DEFAULT 0")
+            conn.execute("CREATE TABLE IF NOT EXISTS lesson_origins ("
+                         "lesson_id INTEGER NOT NULL REFERENCES lessons(lesson_id) ON DELETE CASCADE, "
+                         "task_fingerprint TEXT NOT NULL, PRIMARY KEY(lesson_id, task_fingerprint))")
+            for row in conn.execute("SELECT lesson_id, evidence FROM lessons"):
+                try:
+                    evidence = json.loads(row["evidence"] or "[]")
+                except (ValueError, TypeError):
+                    evidence = []
+                if isinstance(evidence, list):
+                    self._save_origins(conn, row["lesson_id"], evidence)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
         return conn
+
+    @staticmethod
+    def _save_origins(conn, lesson_id, evidence):
+        conn.executemany("INSERT OR IGNORE INTO lesson_origins VALUES (?, ?)",
+                         [(lesson_id, key) for key in origin_keys(evidence)])
+
+    def origins(self, lesson_id: int) -> set[str]:
+        with self._connect() as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT task_fingerprint FROM lesson_origins WHERE lesson_id=?", (lesson_id,))}
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> Lesson:
@@ -158,12 +198,16 @@ class PlaybookStore:
             evidence = json.loads(row["evidence"] or "[]")
         except (TypeError, ValueError):
             evidence = []
+        evidence = [item for item in evidence if isinstance(item, dict)] if isinstance(evidence, list) else []
         return Lesson(rule=row["rule"], when=row["when_text"], kind=row["kind"],
                       scope=row["scope"], status=row["status"],
                       lesson_id=row["lesson_id"], created_at=row["created_at"],
                       updated_at=row["updated_at"], support=row["support"],
                       uses=row["uses"], successes=row["successes"],
-                      gate_note=row["gate_note"], evidence=evidence)
+                      gate_note=row["gate_note"], evidence=evidence,
+                      verified_uses=row["verified_uses"],
+                      verified_successes=row["verified_successes"],
+                      origins_complete=bool(row["origins_complete"]))
 
     # -- adding: curate on the way in --------------------------------------
 
@@ -183,18 +227,27 @@ class PlaybookStore:
         when = " ".join((lesson.when or "").split())[:160]
         scope = (lesson.scope or GLOBAL_SCOPE).strip() or GLOBAL_SCOPE
         now = time.time() if now is None else now
-        evidence = list(lesson.evidence or [])[-MAX_EVIDENCE_PER_LESSON:]
+        all_evidence = [ev for ev in (lesson.evidence or []) if isinstance(ev, dict)]
+        evidence = all_evidence[-MAX_EVIDENCE_PER_LESSON:]
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM lessons WHERE scope = ? AND kind = ? AND status != ?",
                 (scope, kind, RETIRED)).fetchall()
             best, best_sim = None, 0.0
             for row in rows:
+                if _negative(rule) != _negative(row["rule"]):
+                    continue
+                if re.findall(r"\d+(?:\.\d+)?", rule) != re.findall(r"\d+(?:\.\d+)?", row["rule"]):
+                    continue
+                # A different trigger must not silently inherit old wording/status.
+                if rule_words(when) != rule_words(row["when_text"]):
+                    continue
                 sim = similarity(rule + " " + when, row["rule"] + " " + row["when_text"])
                 if sim > best_sim:
                     best, best_sim = row, sim
             if best is not None and best_sim >= MERGE_SIMILARITY:
                 merged = self._from_row(best)
+                self._save_origins(conn, merged.lesson_id, all_evidence)
                 merged.evidence = (merged.evidence + evidence)[-MAX_EVIDENCE_PER_LESSON:]
                 conn.execute(
                     "UPDATE lessons SET support = support + 1, updated_at = ?, "
@@ -205,9 +258,10 @@ class PlaybookStore:
                 return merged
             cur = conn.execute(
                 "INSERT INTO lessons (rule, when_text, kind, scope, status, created_at, "
-                "updated_at, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "updated_at, evidence, origins_complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
                 (rule, when, kind, scope, PROBATION, now, now, json.dumps(evidence)))
             new_id = cur.lastrowid
+            self._save_origins(conn, new_id, all_evidence)
         self._trim()
         return self.get(new_id)
 
@@ -288,16 +342,18 @@ class PlaybookStore:
             # research playbooks load whole (ACE) -- but rank below every
             # on-topic one, and the k / max_chars cap trims them first.
             on_topic = 1.0 if (shared >= 2 or overlap >= MIN_OVERLAP) else 0.0
-            track = (lesson.successes + 1) / (lesson.uses + 2)   # 0.5 with no uses
+            track = (lesson.verified_successes + 1) / (lesson.verified_uses + 2)
             score = self.recency.blend(
                 on_topic + 0.5 * overlap + 0.3 * track + 0.1, lesson.updated_at, now)
             scored.append((score, lesson))
         scored.sort(key=lambda pair: -pair[0])
-        chosen, used = [], 0
+        chosen, used = [], len(PROMPT_HEADER)
         for _score, lesson in scored:
             size = len(lesson.line()) + 1
-            if len(chosen) >= k or used + size > max_chars:
+            if len(chosen) >= k:
                 break
+            if used + size > max_chars:
+                continue
             chosen.append(lesson)
             used += size
         return chosen
@@ -307,10 +363,7 @@ class PlaybookStore:
         lines = [lesson.line() for lesson in lessons]
         if not lines:
             return ""
-        return ("Playbook: rules learned from earlier runs and checked before "
-                "being kept. Follow them when they apply. Call "
-                "lesson_evidence with a lesson's id (e.g. L3) to see the run "
-                "it came from.\n" + "\n".join(lines))
+        return PROMPT_HEADER + "\n".join(lines)
 
     def evidence_text(self, lesson_id: Any) -> str:
         """A lesson with the runs it was learned from, for the agent to read."""
@@ -325,11 +378,16 @@ class PlaybookStore:
         if lesson.when:
             out.append(f"Applies when: {lesson.when}")
         out.append(f"Taught by {lesson.support} run(s); shown in {lesson.uses}, "
-                   f"of which {lesson.successes} succeeded.")
+                   f"legacy/known pass total {lesson.successes}. Independently checked: "
+                   f"{lesson.verified_successes}/{lesson.verified_uses}. "
+                   "Legacy totals may include reported completion; exposure is not causal credit.")
         if lesson.gate_note:
             out.append(f"Check: {lesson.gate_note}")
+        if not lesson.origins_complete:
+            out.append("Origin history incomplete: only surviving legacy evidence was backfilled.")
         for i, ev in enumerate(reversed(lesson.evidence), 1):
-            verdict = "succeeded" if ev.get("success") else "FAILED"
+            verdict = ("succeeded" if ev.get("success") is True else
+                       "FAILED" if ev.get("success") is False else "unverified")
             out.append(f"\nEvidence {i} ({describe_time(ev.get('time'))}, run {verdict}):")
             out.append(f"  Task: {str(ev.get('task', ''))[:300]}")
             if ev.get("steps"):
@@ -362,9 +420,10 @@ class PlaybookStore:
             if status == ACTIVE:
                 active = conn.execute(
                     "SELECT lesson_id FROM lessons WHERE status = ? AND scope = ? "
-                    "ORDER BY (successes + 1.0) / (uses + 2.0) ASC, updated_at ASC",
-                    (ACTIVE, row["scope"])).fetchall()
-                for extra in active[:max(0, len(active) - self.max_active_per_scope)]:
+                    "AND lesson_id != ? ORDER BY (verified_successes + 1.0) / "
+                    "(verified_uses + 2.0) ASC, updated_at ASC",
+                    (ACTIVE, row["scope"], int(lesson_id))).fetchall()
+                for extra in active[:max(0, len(active) + 1 - self.max_active_per_scope)]:
                     if extra[0] != int(lesson_id):
                         conn.execute(
                             "UPDATE lessons SET status = ?, gate_note = ? WHERE lesson_id = ?",
@@ -372,19 +431,24 @@ class PlaybookStore:
                              extra[0]))
         return True
 
-    def record_use(self, lesson_ids: Iterable[int], success: bool) -> None:
+    def record_use(self, lesson_ids: Iterable[int], success: Optional[bool]) -> None:
         """A run that was shown these lessons finished.  A lesson that keeps
         going with failed runs goes back on probation to be checked again
         (the gate, not this tally, decides whether it is kept)."""
-        ids = [int(i) for i in lesson_ids]
+        if success is not None and type(success) is not bool:
+            raise TypeError("success must be a verified bool, or None for unknown")
+        ids = list(dict.fromkeys(int(i) for i in lesson_ids))
         if not ids:
             return
         with self._lock, self._connect() as conn:
             conn.executemany(
                 "UPDATE lessons SET uses = uses + 1, successes = successes + ? "
-                "WHERE lesson_id = ?", [(1 if success else 0, i) for i in ids])
+                ", verified_uses = verified_uses + ?, "
+                "verified_successes = verified_successes + ? WHERE lesson_id = ?",
+                [(int(success is True), int(success is not None), int(success is True), i)
+                 for i in ids])
             conn.execute(
                 "UPDATE lessons SET status = ?, gate_note = ? WHERE status = ? "
-                "AND uses >= ? AND (successes * 1.0 / uses) < ?",
-                (PROBATION, "back on probation: most runs that used it failed",
+                "AND verified_uses >= ? AND (verified_successes * 1.0 / verified_uses) < ?",
+                (PROBATION, "back on probation: most independently checked uses failed",
                  ACTIVE, REVIEW_AFTER_USES, REVIEW_SUCCESS_RATE))

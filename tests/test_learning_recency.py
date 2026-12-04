@@ -787,6 +787,7 @@ class TestRankedListsRecency:
 class TestWhatsNewDigest:
 
     def _stores(self, tmp_path):
+        from core.outcome_verification import OutcomeEvidence
         from core.experience_replay import ExperienceStore
         from core.lessons_index import LessonsIndex
         from core.procedural_memory import ProceduralExperience, ProceduralMemory
@@ -794,17 +795,20 @@ class TestWhatsNewDigest:
 
         experience = ExperienceStore(str(tmp_path / "exp.db"))
         experience.store("old", "How is the config file parsed at startup",
-                         CODE + "# old explanation of config parsing", [], 0.9)
+                         CODE + "# old explanation of config parsing", [], 0.9,
+                         verification=OutcomeEvidence("passed", "fixture:checked-answer", True))
         _age(tmp_path / "exp.db", "experiences", "timestamp", "exp_id = 'old'", 12)
         experience.store("bad", "How are websocket frames decoded",
-                         "[FAIL] gave up after 30 steps", [], 0.0, negative=True)
+                         "[FAIL] gave up after 30 steps", [], 0.0, negative=True,
+                         verification=OutcomeEvidence("failed", "fixture:checked-answer", True))
         lessons = LessonsIndex(str(tmp_path / "lessons.db"))
         lessons.store_attempt("flatten a nested list", "def flatten(): pass", False,
                               error_message="RecursionError: maximum recursion depth")
         procedural = ProceduralMemory(str(tmp_path / "proc.db"))
         procedural.store(ProceduralExperience(
             state_hash="k", action="read_file > edit_file", outcome="patched",
-            success=True))
+            success=True, metadata={"verification":
+                OutcomeEvidence("passed", "fixture:checked-answer", True).to_dict()}))
         telemetry = TelemetryStore(str(tmp_path / "events.db"))
         telemetry.log(QueryEvent(query_id="q1",
                                  query_text="Where is the retry budget configured",

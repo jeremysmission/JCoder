@@ -224,7 +224,8 @@ class AgentMemory:
         Only ingests successful results. Builds content from the task
         description, result summary, and key tool steps.
         """
-        if not result.success:
+        from core.outcome_verification import verified_reward
+        if verified_reward(getattr(result, "verification", None)) != 1.0:
             return None
         if not result.summary or not result.summary.strip():
             return None
@@ -248,7 +249,7 @@ class AgentMemory:
             content=content,
             source_task=task,
             tags=tags,
-            confidence=1.0 if not result.timed_out else 0.5,
+            confidence=1.0,
             tokens_used=tokens_used,
         )
 

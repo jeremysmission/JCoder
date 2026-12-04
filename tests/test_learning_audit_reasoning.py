@@ -675,7 +675,7 @@ def test_continual_rollback_skips_the_config_that_just_failed(tmp_path):
     assert cl.rollback_to_last() == {"prompt": "v1"}
 
 
-def test_continual_rollback_reads_snapshots_written_before_the_audit(tmp_path):
+def test_continual_rollback_preserves_but_does_not_trust_unjudged_legacy_snapshots(tmp_path):
     db = tmp_path / "legacy" / "learner.db"
     db.parent.mkdir()
     with sqlite3.connect(str(db)) as conn:
@@ -687,8 +687,14 @@ def test_continual_rollback_reads_snapshots_written_before_the_audit(tmp_path):
                      "VALUES ('{\"v\": 2}', 'pre_regression_check', 100.0)")
         conn.commit()
     cl = ContinualLearner(eval_fn=lambda n, q: 1.0, db_path=str(db))
-    # same timestamp: the later row is the latest, and unjudged rows still count
-    assert cl.rollback_to_last() == {"v": 2}
+    assert cl.rollback_to_last() is None
+    with sqlite3.connect(str(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM config_snapshots").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM config_snapshots WHERE passed IS NULL").fetchone()[0] == 2
+    # Only a fresh actual evaluation establishes a rollback candidate.
+    cl.set_baseline("accuracy", 0.9, ["protected fixture query"])
+    assert cl.check_regression(config={"v": 3}).passed is True
+    assert cl.rollback_to_last() == {"v": 3}
 
 
 def test_continual_unusable_measurement_fails_the_check(tmp_path):

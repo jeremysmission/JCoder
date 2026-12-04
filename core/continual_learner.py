@@ -1,8 +1,9 @@
 """
 Continual Learning Controller (Anti-Forgetting)
 --------------------------------------------------
-Prevents catastrophic forgetting during self-improvement by tracking
-capability baselines and rolling back changes that cause regression.
+Tracks protected capability baselines and checks a caller-supplied evaluator.
+Returns prior passing configuration snapshots for a host to restore. It does
+not apply candidate configurations, roll them back, or train model weights.
 
 Based on:
 - EWC (Elastic Weight Consolidation, 2017): Protect important parameters
@@ -24,8 +25,8 @@ Adapted for RAG systems (no weight updates -- config/prompt evolution):
 4. Memory Consolidation: Periodically merge experience replay entries,
    prune low-quality configs from the QD archive, and compact telemetry.
 
-Safety: This module is the LAST LINE OF DEFENSE against self-improvement
-loops that inadvertently break working functionality.
+The gate is only as sound as its protected tests and evaluator. Missing or
+unusable measurements do not pass it.
 """
 
 from __future__ import annotations
@@ -72,6 +73,7 @@ class RegressionCheck:
     scores: Dict[str, float]  # capability -> current score
     baselines: Dict[str, float]  # capability -> baseline score
     checked_at: float = 0.0
+    unmeasured_capabilities: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -92,10 +94,11 @@ class ContinualLearner:
         learner.set_baseline("factual_accuracy", 0.92, queries)
         learner.set_baseline("refusal_rate", 0.98, queries)
 
-        # Before applying a self-improvement:
-        check = learner.check_regression(candidate_config)
+        # Apply a candidate in an isolated/staged environment first. eval_fn
+        # measures that environment; passing config does not apply it.
+        check = learner.check_regression(staged_config)
         if check.passed:
-            apply(candidate_config)
+            promote(staged_config)
         else:
             rollback()
     """
@@ -123,6 +126,9 @@ class ContinualLearner:
             max_history: regression checks and config snapshots kept
         """
         self.eval_fn = eval_fn
+        if (not isinstance(regression_margin, numbers.Real)
+                or not math.isfinite(regression_margin) or not 0 <= regression_margin <= 1):
+            raise ValueError("regression_margin must be finite in [0, 1]")
         self.margin = regression_margin
         self.recency_half_life_days = recency_half_life_days
         self.recency_strength = recency_strength
@@ -171,6 +177,9 @@ class ContinualLearner:
                 # (NULL = not judged, e.g. rows from before this column).
                 conn.execute(
                     "ALTER TABLE config_snapshots ADD COLUMN passed INTEGER")
+            check_columns = [r[1] for r in conn.execute("PRAGMA table_info(regression_checks)")]
+            if "unmeasured_json" not in check_columns:
+                conn.execute("ALTER TABLE regression_checks ADD COLUMN unmeasured_json TEXT DEFAULT '[]'")
             conn.commit()
 
     def set_baseline(
@@ -189,8 +198,16 @@ class ContinualLearner:
             test_queries: Fixed queries for evaluating this capability
             threshold: Minimum acceptable score. Defaults to score - margin.
         """
+        if (isinstance(score, bool) or not isinstance(score, numbers.Real)
+                or not math.isfinite(score) or not 0 <= score <= 1):
+            raise ValueError("baseline score must be finite in [0, 1]")
+        if not test_queries or any(not isinstance(q, str) or not q.strip() for q in test_queries):
+            raise ValueError("a capability needs nonempty protected test queries")
         if threshold is None:
             threshold = max(0.0, score - self.margin)
+        if (isinstance(threshold, bool) or not isinstance(threshold, numbers.Real)
+                or not math.isfinite(threshold) or not 0 <= threshold <= 1):
+            raise ValueError("threshold must be finite in [0, 1]")
 
         baseline = CapabilityBaseline(
             name=name,
@@ -233,31 +250,38 @@ class ContinualLearner:
         """
         Check all capability baselines for regression.
 
-        If config is provided, snapshot it for potential rollback.
+        eval_fn measures the current staged environment. config only labels
+        its snapshot; this method neither applies nor rolls back configuration.
         Returns RegressionCheck with pass/fail and details.
         """
         baselines = self.get_baselines()
         if not baselines:
-            return RegressionCheck(
-                passed=True,
+            check = RegressionCheck(
+                passed=False,
                 failed_capabilities=[],
                 scores={}, baselines={},
                 checked_at=time.time(),
+                unmeasured_capabilities=["__no_baselines__"],
             )
+            self._log_check(check)
+            return check
 
         # Snapshot config for rollback
         snapshot_id = None
-        if config:
+        if config is not None:
             snapshot_id = self._snapshot_config(config, "pre_regression_check")
 
         failed = []
         scores = {}
         baseline_scores = {}
+        unmeasured = []
 
         for bl in baselines:
             measured = self._measure(bl)
             # No usable measurement is a failed check, never a pass.
             current_score = 0.0 if measured is None else measured
+            if measured is None:
+                unmeasured.append(bl.name)
 
             scores[bl.name] = round(current_score, 4)
             baseline_scores[bl.name] = bl.score
@@ -272,6 +296,7 @@ class ContinualLearner:
             scores=scores,
             baselines=baseline_scores,
             checked_at=time.time(),
+            unmeasured_capabilities=unmeasured,
         )
 
         # Log check
@@ -286,12 +311,19 @@ class ContinualLearner:
         used to pass the check), and one percent-scale reading (85.0) would
         ratchet the baseline to a level nothing can reach again.
         """
+        if (any(isinstance(v, bool) or not isinstance(v, numbers.Real)
+                or not math.isfinite(v) or not 0 <= v <= 1
+                for v in (bl.score, bl.threshold))
+                or not bl.test_queries
+                or any(not isinstance(q, str) or not q.strip() for q in bl.test_queries)):
+            log.warning("Unusable persisted baseline for %s", bl.name)
+            return None
         try:
             value = self.eval_fn(bl.name, bl.test_queries)
         except Exception as exc:
             log.warning("Capability eval failed for %s: %s", bl.name, exc)
             return None
-        if (not isinstance(value, numbers.Real) or not math.isfinite(value)
+        if (isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value)
                 or not -1e-9 <= value <= 1.0 + 1e-9):
             log.warning(
                 "Capability eval for %s returned %r, not a 0.0-1.0 score",
@@ -323,7 +355,7 @@ class ContinualLearner:
         return updates
 
     def rollback_to_last(self) -> Optional[Dict[str, Any]]:
-        """Return the most recent config snapshot that did not fail its check.
+        """Return the most recent config snapshot with an explicit passing check.
 
         check_regression snapshots the config it is about to judge, so the
         newest snapshot after a failed check is the failing config itself;
@@ -332,7 +364,7 @@ class ContinualLearner:
         with self._connect() as conn:
             cur = conn.execute(
                 "SELECT config_json FROM config_snapshots "
-                "WHERE passed IS NULL OR passed = 1 "
+                "WHERE passed = 1 "
                 "ORDER BY created_at DESC, snapshot_id DESC LIMIT 1"
             )
             row = cur.fetchone()
@@ -353,7 +385,7 @@ class ContinualLearner:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT passed, failed_capabilities_json, scores_json, "
-                "baselines_json, checked_at FROM regression_checks "
+                "baselines_json, checked_at, unmeasured_json FROM regression_checks "
                 "WHERE (? IS NULL OR checked_at >= ?) "
                 "ORDER BY checked_at DESC, check_id DESC LIMIT ?",
                 (cutoff, cutoff, max(0, int(limit))),
@@ -365,6 +397,7 @@ class ContinualLearner:
                 scores=json.loads(r[2] or "{}"),
                 baselines=json.loads(r[3] or "{}"),
                 checked_at=r[4] or 0.0,
+                unmeasured_capabilities=json.loads(r[5] or "[]"),
             )
             for r in rows
         ]
@@ -488,14 +521,15 @@ class ContinualLearner:
                 conn.execute("""
                     INSERT INTO regression_checks
                     (passed, failed_capabilities_json, scores_json,
-                     baselines_json, checked_at)
-                    VALUES (?, ?, ?, ?, ?)
+                     baselines_json, checked_at, unmeasured_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
                 """, (
                     1 if check.passed else 0,
                     json.dumps(check.failed_capabilities),
                     json.dumps(check.scores),
                     json.dumps(check.baselines),
                     check.checked_at,
+                    json.dumps(check.unmeasured_capabilities),
                 ))
                 # Both tables grew by a row per check, for ever.  The newest
                 # passing snapshot is kept whatever its age: it is the

@@ -50,7 +50,7 @@ from core.recency import (
     blend,
     parse_timestamp,
 )
-from core.reflection import _SCORE_RE, _extract_score
+from core.reflection import _extract_score, _try_score
 from core.runtime import Runtime
 from core.sqlite_owner import ClosingConnection
 
@@ -532,12 +532,12 @@ class AdversarialSelfPlay:
             temperature=0.0, max_tokens=8,
         )
         verdict = strip_reasoning(raw or "")
-        if not _SCORE_RE.search(verdict):
+        score = _try_score(verdict)
+        if score is None:
             # _parse_score would fall back to 0.5, which counts as correct.
             # No verdict means the round did not happen (play_session
             # records it as a failed round), not that the answer was right.
             raise ValueError("unparseable judge output: %r" % verdict[:80])
-        score = self._parse_score(verdict)
         correct = score >= 0.5
         failure = "none" if correct else "wrong_answer"
         return correct, failure, score
@@ -593,7 +593,7 @@ class AdversarialSelfPlay:
             logger.warning("Refusal judge failed: %s", exc)
             return None
         verdict = strip_reasoning(raw or "") if isinstance(raw, str) else ""
-        return _extract_score(verdict) if _SCORE_RE.search(verdict) else None
+        return _try_score(verdict)
 
     def _judge_ambiguity(
         self, challenge: Challenge, answer: str

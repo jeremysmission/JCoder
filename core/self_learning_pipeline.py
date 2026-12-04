@@ -1,39 +1,31 @@
 """
-Master Self-Learning Pipeline (The Brain)
+Modular Answer and Outcome-Feedback Pipeline
 -------------------------------------------
-Wires ALL self-learning modules into one autonomous improvement loop.
-This is the highest-level orchestrator that coordinates:
+Coordinates optional query-time modules:
 
 1. Meta-Cognitive Controller -- decides which strategy per query
 2. Smart Orchestrator -- retrieval + generation + reflection
 3. STaR Reasoner -- bootstrapped reasoning chains
 4. Best-of-N Generator -- multi-candidate verification
-5. Prompt Evolver -- evolves system prompts
-6. Adversarial Self-Play -- discovers weaknesses
-7. Quality-Diversity Archive -- specialized configs per niche
-8. Stigmergic Booster -- pheromone-based retrieval enhancement
-9. Active Learner -- identifies highest-value learning targets
-10. Experience Replay -- stores successful trajectories
-11. Continual Learner -- prevents catastrophic forgetting
-12. Model Cascade -- routes by complexity
-13. Telemetry -- logs everything for feedback loops
+5. Stigmergic Booster -- retrieval ranking feedback
+6. Experience Replay -- bounded prompt examples, with failures kept separate
+7. Telemetry -- query diagnostics
+8. Active Learner -- query uncertainty heuristic
+9. Continual Learner -- health reporting only in this class
 
 The loop:
     QUERY -> Meta-Cognitive Strategy Selection
           -> Strategy Execution (Standard / Corrective / Best-of-N / Cascade)
           -> Reflection + Confidence Scoring
           -> Stigmergy Deposit (pheromone feedback)
-          -> Experience Storage (if high quality)
+          -> Experience Storage (only determinate independent outcome evidence)
           -> Telemetry Logging
           -> Active Learning Scoring
 
-    BACKGROUND (periodic):
-          -> STaR Iteration (improve reasoning chains)
-          -> Prompt Evolution (evolve system prompts)
-          -> Adversarial Self-Play (discover weaknesses)
-          -> QD Archive Update (specialize configs)
-          -> Continual Learning Check (prevent regression)
-          -> Evolver Iteration (optimize retrieval params)
+This class does not run background evolution, prompt search, cascade routing,
+or automatic regression/rollback. Those require separate host wiring. Reflection
+is model self-assessment, not verified correctness. Learning rewards require an
+explicit host outcome verifier; without one, answers and telemetry still work.
 
 Each module can be independently disabled by passing None.
 """
@@ -42,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import threading
 import time
 
@@ -52,6 +45,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # Core modules
 from core.runtime import Runtime
 from core.retrieval_engine import RetrievalEngine
+from core.outcome_verification import OutcomeEvidence, OutcomeVerifier, evaluate_outcome
 
 # Self-learning modules (all optional)
 try:
@@ -120,6 +114,11 @@ class PipelineAnswer:
     latency_ms: float = 0.0
     query_id: str = ""
     learning_value: float = 0.0  # how valuable this query is for learning
+    selected_strategy: str = "standard"
+    verification: OutcomeEvidence = field(default_factory=OutcomeEvidence)
+    outcome_verified: bool = False
+    module_errors: Dict[str, str] = field(default_factory=dict)
+    confidence_source: str = "unmeasured"
 
 
 class SelfLearningPipeline:
@@ -133,7 +132,7 @@ class SelfLearningPipeline:
     4. Reflection + confidence scoring
     5. Feedback (pheromone deposit, experience storage, telemetry)
 
-    Background processes run periodically to improve the system.
+    Background learning is not scheduled by this class.
     """
 
     def __init__(
@@ -153,7 +152,10 @@ class SelfLearningPipeline:
         continual: Optional[Any] = None,
         # Config
         confidence_gate: float = 0.2,
+        outcome_verifier: Optional[OutcomeVerifier] = None,
     ):
+        if not math.isfinite(confidence_gate) or not 0 <= confidence_gate <= 1:
+            raise ValueError("confidence_gate must be finite in [0, 1]")
         self.retriever = retriever
         self.runtime = runtime
         self.meta = meta_controller
@@ -167,6 +169,7 @@ class SelfLearningPipeline:
         self.active = active_learner
         self.continual = continual
         self.confidence_gate = confidence_gate
+        self.outcome_verifier = outcome_verifier
         self._query_count = 0
         self._query_lock = threading.Lock()
 
@@ -189,20 +192,34 @@ class SelfLearningPipeline:
         # --- Step 1: Strategy Selection ---
         strategy = "standard"
         query_type = "explain"
+        module_errors = {}
         if self.meta and classify_query:
-            strategy, sig = self.meta.select_strategy(question)
-            query_type = sig.query_type
+            try:
+                strategy, sig = self.meta.select_strategy(question)
+                query_type = sig.query_type
+            except Exception as exc:
+                module_errors["meta_selection"] = type(exc).__name__
 
         # --- Step 2: Retrieval ---
         t_ret = time.time()
-        chunks, retrieval_meta = self._retrieve(question, strategy)
+        corrective_ran = strategy == "corrective" and self.corrective is not None
+        try:
+            chunks, retrieval_meta = self._retrieve(question, strategy)
+        except Exception as exc:
+            if not corrective_ran:
+                raise
+            module_errors["corrective"] = type(exc).__name__
+            corrective_ran = False
+            chunks, retrieval_meta = self._retrieve(question, "standard")
         retrieval_ms = (time.time() - t_ret) * 1000
 
         if not chunks:
             return PipelineAnswer(
                 answer="No relevant code found in the index.",
                 query_id=query_id,
-                strategy_used=strategy,
+                strategy_used="corrective" if corrective_ran else "standard",
+                selected_strategy=strategy,
+                module_errors=module_errors,
                 latency_ms=(time.time() - t0) * 1000,
             )
 
@@ -211,12 +228,12 @@ class SelfLearningPipeline:
             chunk_scores = [
                 (c.get("id", ""), c.get("score", 0.0)) for c in chunks
             ]
-            boosted = self.stigmergy.boost_scores(chunk_scores, query_type)
-            # Re-order chunks by boosted score
-            id_to_rank = {cid: i for i, (cid, _) in enumerate(boosted)}
-            chunks.sort(
-                key=lambda c: id_to_rank.get(c.get("id", ""), 999)
-            )
+            try:
+                boosted = self.stigmergy.boost_scores(chunk_scores, query_type)
+                id_to_rank = {cid: i for i, (cid, _) in enumerate(boosted)}
+                chunks = sorted(chunks, key=lambda c: id_to_rank.get(c.get("id", ""), 999))
+            except Exception as exc:
+                module_errors["stigmergy_boost"] = type(exc).__name__
 
         # --- Step 4: Generation (strategy-dependent) ---
         t_gen = time.time()
@@ -227,49 +244,62 @@ class SelfLearningPipeline:
         experience_prefix = ""
         exps = []
         shown_experiences = []  # the ones that really went into a prompt
+        included_ids = []
         if self.experience:
-            exps = self.experience.retrieve(question, top_k=2)
-            experience_prefix = self.experience.format_as_examples(
-                exps, max_chars=1000
-            )
+            try:
+                exps = self.experience.retrieve(question, top_k=2, verified_only=True)
+                # Legacy formatters can still provide examples, but without
+                # membership evidence we cannot attribute a later reward.
+                if callable(getattr(type(self.experience), "format_as_examples_with_ids", None)):
+                    experience_prefix, included_ids = self.experience.format_as_examples_with_ids(exps, max_chars=1000)
+                else:
+                    experience_prefix = self.experience.format_as_examples(exps, max_chars=1000)
+            except Exception as exc:
+                module_errors["experience_retrieval"] = type(exc).__name__
+                experience_prefix = ""
 
         # The strategy that actually runs.  A selected strategy with no
         # module behind it ("cascade", or one whose module is not wired)
         # falls through to the standard path and must be credited as such.
         executed_strategy = "standard"
-        if strategy == "corrective" and self.corrective:
+        if corrective_ran:
             executed_strategy = "corrective"
 
-        if strategy == "best_of_n" and self.best_of_n:
-            executed_strategy = "best_of_n"
-            result = self.best_of_n.generate(question, chunk_texts)
-            response = result.answer
-            reasoning = ""
-        elif strategy == "reflective" and self.star:
-            executed_strategy = "reflective"
-            reasoning, response = self.star.answer_with_reasoning(
-                question, chunk_texts
-            )
-        else:
-            # Standard or corrective (retrieval already handled)
+        def standard_generate():
             system_prompt = None
             if experience_prefix:
-                shown_experiences = list(exps)
                 system_prompt = experience_prefix + "\n\n" + (
                     "You are a code assistant. Answer using ONLY the "
                     "provided context."
                 )
-            response = self.runtime.generate(
-                question, chunk_texts, system_prompt=system_prompt
-            )
+            return self.runtime.generate(question, chunk_texts, system_prompt=system_prompt)
+
+        try:
+            if strategy == "best_of_n" and self.best_of_n:
+                executed_strategy = "best_of_n"
+                result = self.best_of_n.generate(question, chunk_texts)
+                response, reasoning = result.answer, ""
+            elif strategy == "reflective" and self.star:
+                executed_strategy = "reflective"
+                reasoning, response = self.star.answer_with_reasoning(question, chunk_texts)
+            else:
+                response, reasoning = standard_generate(), ""
+        except Exception as exc:
+            if executed_strategy not in ("best_of_n", "reflective"):
+                raise  # the required runtime itself failed
+            module_errors[executed_strategy] = type(exc).__name__
+            executed_strategy = "standard"
+            response = standard_generate()
             reasoning = ""
+        if experience_prefix and executed_strategy in ("standard", "corrective"):
+            shown_experiences = [e for e in exps if e.exp_id in included_ids]
 
         gen_ms = (time.time() - t_gen) * 1000
 
         # --- Step 5: Reflection ---
         reflection_scores = {}
         confidence = retrieval_meta.get("confidence", 0.5)
-        reflection_failed = False
+        confidence_source = "retrieval_assessment" if corrective_ran else "unmeasured"
 
         if self.reflection:
             try:
@@ -277,16 +307,26 @@ class SelfLearningPipeline:
                     question, chunks, response
                 )
                 confidence = reflection_scores.get("confidence", confidence)
-                if reflection_scores.get("unparsed", 0) >= 3:
-                    # Not one judge reply held a score: the 0.5 is a
-                    # placeholder.  Nothing below may learn from it, or
-                    # every unreadable verdict would count as a success.
-                    reflection_failed = True
+                confidence_source = "model_self_assessment"
+                if reflection_scores.get("unparsed", 0):
+                    confidence_source = "partial_model_self_assessment"
+                    module_errors["reflection"] = "UnparsedScores"
             except Exception as exc:
                 # Confidence stays at its unmeasured default (1.0 for plain
                 # retrieval); the feedback loops below must not learn from it.
-                reflection_failed = True
+                module_errors["reflection"] = type(exc).__name__
                 log.debug("Pipeline step failed: %s", exc)
+
+        # A self-judge score is useful diagnostics, never independent outcome
+        # evidence. Verify the exact raw candidate before adding display text.
+        raw_response = response
+        verification = evaluate_outcome(self.outcome_verifier, question, raw_response, chunks)
+        reward = verification.reward
+        if (isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence)
+                or not 0 <= confidence <= 1):
+            confidence = 0.0
+            confidence_source = "unmeasured"
+            module_errors["confidence"] = "InvalidScore"
 
         # --- Step 6: Confidence Gating ---
         if confidence < self.confidence_gate:
@@ -297,25 +337,28 @@ class SelfLearningPipeline:
             )
 
         # --- Step 7: Feedback Loops ---
-        success = confidence >= 0.5
+        success = reward == 1.0
         chunk_ids = [c.get("id", "") for c in chunks]
 
         # Stigmergy deposit
-        if self.stigmergy and not reflection_failed:
+        if self.stigmergy and reward is not None:
             try:
                 self.stigmergy.deposit(chunk_ids, query_type, success)
             except Exception as exc:
                 log.debug("Pipeline step failed: %s", exc)
 
-        # Experience storage (only high quality)
-        if self.experience and confidence >= 0.6 and not reflection_failed:
+        # Unknown outcomes are neither successes nor failures. Retain verified
+        # failures separately for repair; never offer them as positive examples.
+        if self.experience and reward is not None:
             try:
                 self.experience.store(
                     exp_id=query_id,
                     query=question,
-                    answer=response,
+                    answer=raw_response,
                     source_files=sources,
-                    confidence=confidence,
+                    confidence=reward,
+                    negative=not success,
+                    verification=verification,
                 )
             except Exception as exc:
                 log.debug("Pipeline step failed: %s", exc)
@@ -323,30 +366,30 @@ class SelfLearningPipeline:
         # Experience value: an example that was shown is credited with how
         # the answer it helped produce turned out.  Without this the
         # q_value part of the replay ranking stayed 0 for every experience.
-        # Only a measured confidence counts (no reflection = the 1.0 default).
-        if shown_experiences and reflection_scores and not reflection_failed:
+        # Only a determinate host-verified reward counts; same-model reflection
+        # and the unmeasured retrieval default cannot supply that reward.
+        if shown_experiences and reward is not None:
             for exp in shown_experiences:
                 try:
-                    self.experience.update_q_value(exp.exp_id, confidence)
+                    self.experience.update_q_value(exp.exp_id, reward)
                 except Exception as exc:
                     log.debug("Pipeline step failed: %s", exc)
 
-        # STaR: a reflective answer that was judged good becomes an example
+        # STaR: a reflective answer with a verified pass becomes an example
         # for later questions.  Only answer_with_reasoning runs here, and it
         # only reads the trace library, so without this nothing was ever
         # added to it.  record_trace applies the pass mark itself.
-        if (executed_strategy == "reflective" and reflection_scores
-                and not reflection_failed):
+        if executed_strategy == "reflective" and reward is not None:
             try:
-                self.star.record_trace(question, reasoning, response, confidence)
+                self.star.record_trace(question, reasoning, raw_response, reward)
             except Exception as exc:
                 log.debug("Pipeline step failed: %s", exc)
 
         # Meta-cognitive outcome
-        if self.meta and not reflection_failed:
+        if self.meta and reward is not None:
             try:
                 self.meta.report_outcome(
-                    question, executed_strategy, confidence,
+                    question, executed_strategy, reward,
                     latency_ms=(time.time() - t0) * 1000,
                 )
             except Exception as exc:
@@ -365,10 +408,14 @@ class SelfLearningPipeline:
                     chunk_ids=chunk_ids,
                     source_files=sources,
                     answer_snippet=response[:500],
-                    confidence=confidence,
+                    confidence=confidence if confidence_source != "unmeasured" else None,
                     reflection_relevant=reflection_scores.get("relevant", 0),
                     reflection_supported=reflection_scores.get("supported", 0),
                     reflection_useful=reflection_scores.get("useful", 0),
+                    feedback="good" if reward == 1.0 else "bad" if reward == 0.0 else None,
+                    outcome_verdict=verification.verdict,
+                    verifier_id=verification.verifier_id,
+                    outcome_independent=verification.independent,
                 )
                 self.telemetry.log(event)
             except Exception as exc:
@@ -385,12 +432,17 @@ class SelfLearningPipeline:
             sources=sources,
             chunk_count=len(chunks),
             confidence=confidence,
-            strategy_used=strategy,
+            strategy_used=executed_strategy,
+            selected_strategy=strategy,
             reasoning=reasoning,
             reflection=reflection_scores,
             latency_ms=total_ms,
             query_id=query_id,
             learning_value=learning_value,
+            verification=verification,
+            outcome_verified=reward is not None,
+            module_errors=module_errors,
+            confidence_source=confidence_source,
         )
 
     def _retrieve(

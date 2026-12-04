@@ -283,13 +283,14 @@ def _pipeline_A(**overrides):
 @pytest.mark.parametrize("selected", ["cascade", "best_of_n", "reflective",
                                       "corrective"])
 def test_self_learning_pipeline_credits_the_strategy_that_ran(selected):
+    from core.outcome_verification import OutcomeEvidence
     meta = MagicMock()
     sig = MagicMock()
     sig.query_type = "explain"
     meta.select_strategy.return_value = (selected, sig)
     # No cascade/best_of_n/star/corrective module is wired, so the standard
     # path runs; the bandit must not learn that as an outcome of `selected`.
-    p = _pipeline_A(meta_controller=meta)
+    p = _pipeline_A(meta_controller=meta, outcome_verifier=lambda *_: OutcomeEvidence("passed", "protected-fixture", True))
     result = p.answer("What does foo return?")
     assert result.answer == "The answer is 42."
     meta.report_outcome.assert_called_once()
@@ -297,13 +298,15 @@ def test_self_learning_pipeline_credits_the_strategy_that_ran(selected):
 
 
 def test_self_learning_pipeline_credits_selected_strategy_when_it_ran():
+    from core.outcome_verification import OutcomeEvidence
     meta = MagicMock()
     sig = MagicMock()
     sig.query_type = "reasoning"
     meta.select_strategy.return_value = ("best_of_n", sig)
     bon = MagicMock()
     bon.generate.return_value = MagicMock(answer="Best candidate")
-    p = _pipeline_A(meta_controller=meta, best_of_n=bon)
+    p = _pipeline_A(meta_controller=meta, best_of_n=bon,
+                    outcome_verifier=lambda *_: OutcomeEvidence("passed", "protected-fixture", True))
     p.answer("hard question")
     assert meta.report_outcome.call_args[0][1] == "best_of_n"
 
@@ -1606,7 +1609,7 @@ def test_research_sources_recency_follows_the_calendar(monkeypatch):
 # Self-learning audit follow-ups (2026-12)
 # ---------------------------------------------------------------------------
 
-def _reflective_pipeline(judge_replies, star=None):
+def _reflective_pipeline(judge_replies, star=None, outcome_verifier=None):
     """A pipeline whose strategy is always 'reflective', with a real
     ReflectionEngine reading ``judge_replies`` from a fake runtime."""
     from unittest.mock import MagicMock
@@ -1627,7 +1630,8 @@ def _reflective_pipeline(judge_replies, star=None):
     stigmergy = MagicMock()
     pipeline = SelfLearningPipeline(
         retriever=retriever, runtime=runtime, reflection=ReflectionEngine(judge),
-        meta_controller=meta, star=star, stigmergy=stigmergy)
+        meta_controller=meta, star=star, stigmergy=stigmergy,
+        outcome_verifier=outcome_verifier)
     return pipeline, star, meta, stigmergy
 
 
@@ -1655,30 +1659,39 @@ def test_pipeline_does_not_learn_from_a_verdict_nobody_could_read():
 
 def test_pipeline_hands_a_good_reflective_answer_back_to_star():
     import pytest
+    from core.outcome_verification import OutcomeEvidence
 
-    pipeline, star, meta, _stigmergy = _reflective_pipeline(["9", "9", "8"])
+    pipeline, star, meta, _stigmergy = _reflective_pipeline(["9", "9", "8"],
+        outcome_verifier=lambda q, a, _c: OutcomeEvidence("passed" if a == "42" else "failed", "expected-return-fixture", True))
     pipeline.answer("what does foo return?")
     star.record_trace.assert_called_once()
     question, reasoning, response, confidence = star.record_trace.call_args[0]
     assert question == "what does foo return?" and reasoning == "foo is a constant function"
-    assert response == "42" and confidence == pytest.approx(0.87, abs=0.01)
+    assert response == "42" and confidence == 1.0  # verified outcome, not judge aggregate
     meta.report_outcome.assert_called_once()
 
 
 def test_star_learns_from_the_pipeline_end_to_end(tmp_path):
     from unittest.mock import MagicMock
     from core.star_reasoner import STaRReasoner
+    from core.outcome_verification import OutcomeEvidence
+
+    def protected_answer_check(question, answer, _chunks):
+        expected = {"what does foo return?": "42", "what does bar return?": "7"}
+        return OutcomeEvidence("passed" if answer == expected[question] else "failed", "held-out-return-fixture", True)
 
     model = MagicMock()
-    model.generate.return_value = "Reasoning: foo has one return.\nAnswer: 42"
+    model.generate.return_value = "Reasoning: foo has one return.\nANSWER: 42"
     star = STaRReasoner(model, db_path=str(tmp_path / "star.db"))
     assert star.recent_traces() == []
-    good, _s, _m, _g = _reflective_pipeline(["9", "9", "9"], star=star)
+    good, _s, _m, _g = _reflective_pipeline(["9", "9", "9"], star=star,
+                                           outcome_verifier=protected_answer_check)
     good.answer("what does foo return?")
     kept = star.recent_traces()
     assert len(kept) == 1 and kept[0].query == "what does foo return?"
-    # A poorly judged answer is not kept as an example.
-    poor, _s, _m, _g = _reflective_pipeline(["2", "1", "2"], star=star)
+    # A failed protected expectation is not kept even if the self-judge likes it.
+    poor, _s, _m, _g = _reflective_pipeline(["9", "9", "9"], star=star,
+                                           outcome_verifier=protected_answer_check)
     poor.answer("what does bar return?")
     assert len(star.recent_traces()) == 1
 

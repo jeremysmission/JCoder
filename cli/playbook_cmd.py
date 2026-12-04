@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import ExitStack
 from typing import Optional
 
 import click
@@ -28,33 +29,30 @@ def _store():
     return PlaybookStore(resolve_data_path("_playbook/playbook.db"))
 
 
-def _run_isolated(agent, base_prompt: str, text: str, lessons_text: str):
-    """One agent run for the gate or training: the playbook lines (if any)
-    in the system prompt, and an empty memory of its own, so a run cannot
-    read notes an earlier attempt at the same task left, and practice tasks
-    leave nothing in the real memory."""
-    import shutil
-    tools = getattr(agent, "_tools", None)
-    saved = getattr(tools, "_memory", None)
-    scratch = None
-    if saved is not None:
-        try:
-            from agent.memory import AgentMemory
-            scratch = tempfile.mkdtemp(prefix="jcoder_mem_")
-            tools._memory = AgentMemory(embedding_engine=None, index_dir=scratch,
-                                        index_name="agent_memory", knowledge_dir=scratch)
-        except Exception:
-            tools._memory = None
-    agent._system_prompt = base_prompt + (
-        f"\n\n# Playbook\n{lessons_text}" if lessons_text else "")
-    try:
-        return agent.run(text)
-    finally:
-        agent._system_prompt = base_prompt
-        if tools is not None and saved is not None:
-            tools._memory = saved
-        if scratch:
-            shutil.rmtree(scratch, ignore_errors=True)
+def _run_isolated(agent, base_prompt: str, text: str, lessons_text: str,
+                  working_dir: Optional[str] = None):
+    """Use the same backend with fresh agent state and scratch-only file tools.
+
+    No real project, memory, retrieval, sessions or telemetry are reused. This
+    is scratch routing, not an operating-system security boundary for commands.
+    """
+    from agent.core import Agent
+    from agent.tools import ToolRegistry
+    if working_dir is None:
+        with tempfile.TemporaryDirectory(prefix="jcoder_attempt_") as scratch:
+            return _run_isolated(agent, base_prompt, text, lessons_text, scratch)
+    original_tools = getattr(agent, "_tools", None)
+    tools = ToolRegistry(working_dir=working_dir, allowed_dirs=[working_dir],
+                         policy=getattr(original_tools, "policy", None),
+                         max_command_timeout_s=getattr(original_tools, "_max_command_timeout_s", None))
+    isolated = Agent(
+        backend=agent._backend, tools=tools,
+        system_prompt=base_prompt + (f"\n\n# Playbook\n{lessons_text}" if lessons_text else ""),
+        max_iterations=agent._max_iterations, max_tokens_budget=agent._max_tokens_budget,
+        context_window=agent._context_window, max_response_tokens=agent._max_response_tokens,
+        sleep_fn=agent._sleep_fn,
+    )
+    return isolated.run(text)
 
 
 def _lesson_number(text: str) -> int:
@@ -165,23 +163,24 @@ def run_gate(stack, store, mode: str = "agent", bank: str = "", limit: int = 0,
         PlaybookGate, agent_solver, code_solver, default_tasks, load_tasks)
     tasks = load_tasks(bank) if bank else default_tasks()
     backend = stack["backend"]
-    if mode == "code":
-        def ask(prompt: str) -> str:
-            reply = backend.chat([{"role": "user", "content": prompt}], tools=None,
-                                 temperature=0.1, max_tokens=1500)
-            return getattr(reply, "content", "") or ""
-        solve = code_solver(ask)
-    else:
-        agent = stack["agent"]
-        base_prompt = getattr(agent, "_system_prompt", "") or ""
-        workdir = getattr(getattr(agent, "_tools", None), "working_dir", None)
+    with ExitStack() as resources:
+        if mode == "code":
+            def ask(prompt: str) -> str:
+                reply = backend.chat([{"role": "user", "content": prompt}], tools=None,
+                                     temperature=0.1, max_tokens=1500)
+                return getattr(reply, "content", "") or ""
+            solve = code_solver(ask)
+        else:
+            agent = stack["agent"]
+            base_prompt = getattr(agent, "_system_prompt", "") or ""
+            workdir = resources.enter_context(tempfile.TemporaryDirectory(prefix="jcoder_gate_"))
 
-        def run_agent(text: str, lessons_text: str, _wd: str):
-            return _run_isolated(agent, base_prompt, text, lessons_text)
-        solve = agent_solver(run_agent, workdir=workdir)
-    gate = PlaybookGate(store, solve, tasks=tasks, tasks_per_lesson=tasks_per_lesson,
-                        require_gain=require_gain, progress=lambda m: say(f"  {m}"))
-    return gate.run(limit=limit, apply=apply)
+            def run_agent(text: str, lessons_text: str, wd: str):
+                return _run_isolated(agent, base_prompt, text, lessons_text, wd)
+            solve = agent_solver(run_agent, workdir=workdir)
+        gate = PlaybookGate(store, solve, tasks=tasks, tasks_per_lesson=tasks_per_lesson,
+                            require_gain=require_gain, progress=lambda m: say(f"  {m}"))
+        return gate.run(limit=limit, apply=apply)
 
 
 @playbook_cmd.command("gate")
@@ -229,21 +228,19 @@ def run_train(stack, store, tasks, retry: bool = True, answers_path: str = "",
     from core.playbook_train import PlaybookTrainer, agent_attempt_fn
     agent = stack["agent"]
     base_prompt = getattr(agent, "_system_prompt", "") or ""
-    workdir = getattr(getattr(agent, "_tools", None), "working_dir", None) or \
-        tempfile.mkdtemp(prefix="jcoder_train_")
+    with tempfile.TemporaryDirectory(prefix="jcoder_train_") as workdir:
+        def lessons_for(task) -> str:
+            chosen = store.select(task.prompt(), ["global", "lang:python"] + list(task.scopes))
+            return store.render(chosen)
 
-    def lessons_for(task) -> str:
-        chosen = store.select(task.prompt(), scopes_for(workdir, task.prompt()) + ["lang:python"])
-        return store.render(chosen)
-
-    attempt = agent_attempt_fn(
-        lambda text, lessons_text: _run_isolated(agent, base_prompt, text, lessons_text),
-        workdir)
-    trainer = PlaybookTrainer(store, LessonDistiller.for_backend(stack["backend"]), attempt,
-                              lessons_for=lessons_for, retry=retry,
-                              answers_path=answers_path, source=source,
-                              progress=lambda m: say(f"  {m}"))
-    return trainer.train(tasks)
+        attempt = agent_attempt_fn(
+            lambda text, lessons_text: _run_isolated(agent, base_prompt, text, lessons_text, workdir),
+            workdir)
+        trainer = PlaybookTrainer(store, LessonDistiller.for_backend(stack["backend"]), attempt,
+                                  lessons_for=lessons_for, retry=retry,
+                                  answers_path=answers_path, source=source,
+                                  progress=lambda m: say(f"  {m}"))
+        return trainer.train(tasks)
 
 
 @playbook_cmd.command("train")

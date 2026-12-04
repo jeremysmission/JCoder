@@ -72,6 +72,18 @@ class TestConstruction:
 
 class TestBaselines:
 
+    @pytest.mark.parametrize("score,threshold", [(float("nan"), None), (0.8, float("nan")), (1.1, None), (0.8, -0.1)])
+    def test_invalid_baseline_cannot_disable_gate(self, tmp_db, score, threshold):
+        learner = ContinualLearner(eval_fn=_constant_eval(0.0), db_path=tmp_db)
+        with pytest.raises(ValueError):
+            learner.set_baseline("accuracy", score, ["protected query"], threshold)
+        assert learner.get_baselines() == []
+
+    def test_empty_test_set_cannot_be_registered_as_protected_capability(self, tmp_db):
+        learner = ContinualLearner(eval_fn=_constant_eval(1.0), db_path=tmp_db)
+        with pytest.raises(ValueError):
+            learner.set_baseline("accuracy", 0.9, [])
+
     def test_set_and_get(self, tmp_db):
         """set_baseline stores, get_baselines retrieves."""
         learner = ContinualLearner(eval_fn=_constant_eval(1.0), db_path=tmp_db)
@@ -133,6 +145,15 @@ class TestBaselines:
 
 class TestCheckRegression:
 
+    def test_legacy_invalid_threshold_is_unmeasured_not_a_free_pass(self, tmp_db):
+        learner = ContinualLearner(eval_fn=_constant_eval(0.1), db_path=tmp_db)
+        learner.set_baseline("accuracy", 0.9, ["protected query"])
+        with learner._connect() as conn:
+            conn.execute("UPDATE baselines SET threshold=-1 WHERE name='accuracy'")
+            conn.commit()
+        result = learner.check_regression()
+        assert not result.passed and result.unmeasured_capabilities == ["accuracy"]
+
     def test_passes_when_above_threshold(self, tmp_db):
         """Regression check passes when all scores are above threshold."""
         learner = ContinualLearner(
@@ -155,11 +176,13 @@ class TestCheckRegression:
         assert check.passed is False
         assert "accuracy" in check.failed_capabilities
 
-    def test_empty_baselines_passes(self, tmp_db):
-        """With no baselines registered, regression check always passes."""
+    def test_empty_baselines_is_unmeasured_not_a_passing_gate(self, tmp_db):
+        """No protected checks cannot establish absence of a regression."""
         learner = ContinualLearner(eval_fn=_constant_eval(0.0), db_path=tmp_db)
         check = learner.check_regression()
-        assert check.passed is True
+        assert check.passed is False
+        assert check.unmeasured_capabilities == ["__no_baselines__"]
+        assert learner.recent_checks()[0].unmeasured_capabilities == ["__no_baselines__"]
 
     def test_partial_failure(self, tmp_db):
         """Only the failing capability is listed, passing ones are fine."""
@@ -235,6 +258,13 @@ class TestUpdateBaselines:
 # ---------------------------------------------------------------------------
 
 class TestRollback:
+
+    def test_unjudged_snapshot_cannot_replace_known_passing_rollback(self, tmp_db):
+        learner = ContinualLearner(eval_fn=_constant_eval(1.0), db_path=tmp_db)
+        learner.set_baseline("accuracy", 0.9, ["protected query"])
+        learner.check_regression({"version": "passed"})
+        learner._snapshot_config({"version": "unjudged"}, "crashed-before-check")
+        assert learner.rollback_to_last() == {"version": "passed"}
 
     def test_returns_most_recent(self, tmp_db):
         """rollback_to_last returns the most recently snapshotted config."""

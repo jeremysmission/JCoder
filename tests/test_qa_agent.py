@@ -1732,10 +1732,11 @@ def _hit(content, score, index_name="docs", **metadata):
                         index_name=index_name, score=score, metadata=metadata)
 
 
-def _task_result(success=True, summary="All done.", iterations=3):
+def _task_result(success=True, summary="All done.", iterations=3, verification=None):
     return AgentResult(success=success, summary=summary, steps=[],
                        total_input_tokens=10, total_output_tokens=5,
-                       total_elapsed_s=0.5, iterations=iterations)
+                       total_elapsed_s=0.5, iterations=iterations,
+                       verification=verification)
 
 
 class TestBridgeRetrieval:
@@ -1951,6 +1952,12 @@ class TestBridgeFactoryWiring:
 
 class TestBridgeFeedback:
 
+    @staticmethod
+    def _checked_result(success=True, **kwargs):
+        from core.outcome_verification import OutcomeEvidence
+        return _task_result(success=success, verification=OutcomeEvidence(
+            "passed" if success else "failed", "fixture:protected-check", True), **kwargs)
+
     def test_archived_solution_is_found_in_its_own_niche(self, tmp_path):
         """Stored at retrieval confidence 1.0 / 0.0 but looked up at 0.5."""
         from core.quality_diversity import QualityDiversityArchive as QDArchive
@@ -1958,7 +1965,7 @@ class TestBridgeFeedback:
         archive = QDArchive(db_path=str(tmp_path / "qd" / "archive.db"))
         bridge = AgentBridge(agent=MagicMock(), qd_archive=archive)
         task = "Explain how the decorator registers handlers"
-        bridge.on_task_complete(task, _task_result(success=True))
+        bridge.on_task_complete(task, self._checked_result(success=True))
 
         def no_fallback(behavior):
             raise AssertionError("lookup missed the niche the task was stored in")
@@ -1974,8 +1981,8 @@ class TestBridgeFeedback:
         archive = QDArchive(db_path=str(tmp_path / "qd" / "archive.db"))
         bridge = AgentBridge(agent=MagicMock(), qd_archive=archive)
         task = "Explain how the decorator registers handlers"
-        bridge.on_task_complete(task, _task_result(success=True))
-        bridge.on_task_complete(task, _task_result(success=False, summary="gave up"))
+        bridge.on_task_complete(task, self._checked_result(success=True))
+        bridge.on_task_complete(task, self._checked_result(success=False, summary="gave up"))
         assert bridge.select_strategy(task)["qd_fitness"] == 1.0
 
     def test_rejected_experience_is_noted(self, caplog):
@@ -1983,11 +1990,11 @@ class TestBridgeFeedback:
         store.store.return_value = False        # the store's own quality gate
         bridge = AgentBridge(agent=MagicMock(), experience_store=store)
         with caplog.at_level("DEBUG", logger="agent.bridge"):
-            bridge.on_task_complete("task", _task_result(success=False))
+            bridge.on_task_complete("task", self._checked_result(success=False))
         assert "Experience not stored" in caplog.text
 
         caplog.clear()
         store.store.return_value = True
         with caplog.at_level("DEBUG", logger="agent.bridge"):
-            bridge.on_task_complete("task", _task_result(success=True))
+            bridge.on_task_complete("task", self._checked_result(success=True))
         assert "Experience not stored" not in caplog.text

@@ -17,6 +17,8 @@ def main():
     parser.add_argument('--max-chars',type=int,default=5000)
     parser.add_argument('--semantic',action='store_true')
     parser.add_argument('--forge-root',default=os.environ.get('JCODER_FORGE_ROOT'))
+    parser.add_argument('--quality-catalog', default=os.environ.get('JCODER_SOURCE_QUALITY_CATALOG'),
+                        help='Audited corrections; defaults to data/knowledge_base/SOURCE_QUALITY_CATALOG.json when present')
     args=parser.parse_args()
     if args.db:db=Path(args.db).expanduser().resolve()
     elif args.library=='radar_verified':
@@ -28,6 +30,9 @@ def main():
         if not re.fullmatch(r'[A-Za-z0-9_-]+',args.library):parser.error('Invalid library name')
         db=Path(resolve_data_path('data/indexes'))/(args.library+'.fts5.db')
     options={}
+    catalog = Path(args.quality_catalog).expanduser() if args.quality_catalog else Path(resolve_data_path('data/knowledge_base/SOURCE_QUALITY_CATALOG.json'))
+    if args.quality_catalog or catalog.is_file():
+        options['quality_catalog'] = catalog
     if args.semantic:
         vector_path=db.with_name(db.name.removesuffix('.fts5.db')+'.faiss')
         if not vector_path.is_file():parser.error('This library has no vector index; omit --semantic')
@@ -55,7 +60,7 @@ def main():
             encoder=Embedder(model_name=info['embed_model'],device='cpu',backend='torch',dtype='float32',batch_size=2)
             if encoder._mode!='torch-cpu' or str(encoder._model.device)!='cpu':
                 raise RuntimeError('The reference encoder did not stay on CPU')
-            options={'query_vector':encoder.embed_query(args.query),'embedding_model':encoder.model_name}
+            options.update(query_vector=encoder.embed_query(args.query),embedding_model=encoder.model_name)
     found=search_references(db,args.query,limit=args.top,max_chars=args.max_chars,**options)
     found['embedding_model_called']=args.semantic
     found['language_model_called']=False

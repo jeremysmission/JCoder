@@ -1,10 +1,28 @@
 # Agentic Self-Learning Research: Cutting-Edge Techniques (2025-2026)
 
 Date: 2026-03-07
-Status: Research Summary -- Comprehensive Survey of Breaking Techniques
+Status: Historical research summary; narrow corrections applied 2026-12-04; remainder not re-audited
 Companion to: 09_RESEARCH_SELF_EVOLUTION.md (covers SICA, DGM, STOP, EvoAgentX from Feb 2026)
 Deep dives: 11a_CITATIONS_RANKED.md (20 ranked papers with links)
              11b_DEEP_DIVE_SUBAGENT_FINDINGS.md (full technical details from 7 research agents)
+
+---
+
+## Correction notice — 4 December 2026
+
+This historical survey is not a current validation of JCoder. This pass corrects only
+RISE's training requirement, iteration-budget overclaims, GVU-to-local-proof claims,
+and the treatment of tests as infallible oracles. Other rankings, numerical results,
+publication/deployment claims and implementation estimates below remain historical
+and were **not re-audited**. Follow the dated
+[research/provenance addendum](RESEARCH_SELF_LEARNING_AND_PROVENANCE_2026-12-04.md)
+and [current self-learning description](SELF_LEARNING.md) for operational scope.
+No local real-model performance benefit is established by these literature claims.
+
+Primary checks: [RISE](https://arxiv.org/abs/2407.18219) explicitly includes iterative
+fine-tuning; [GVU](https://arxiv.org/abs/2512.02731) states a sufficient condition under
+regularity, curvature and step-size assumptions. Neither validates this implementation
+or establishes a universal optimum of three to five improvement iterations.
 
 ---
 
@@ -44,8 +62,11 @@ The framework categorizes all self-evolution into three optimization axes:
 
 ### 2.2 Generator-Verifier-Updater (GVU) Operator (arXiv:2512.02731)
 
-The most rigorous mathematical foundation for self-improvement comes from the GVU
-framework, which decomposes any self-improvement process into three canonical functions:
+The [GVU preprint](https://arxiv.org/abs/2512.02731) proposes a mathematical
+Generator-Verifier-Updater framework. The paper's sufficient conditions depend on
+regularity, verifier alignment, noise, curvature and step size; they have not been
+established for JCoder. The historical formula/result summary below is retained,
+not independently re-derived in this correction pass. Its three components are:
 
 1. **Generator (G)**: Samples candidate solutions from current policy
 2. **Verifier (V)**: Scores candidates using an internal potential function
@@ -66,18 +87,19 @@ framework, which decomposes any self-improvement process into three canonical fu
   This explains why external verification (unit tests, formal proofs, human review) is
   critical for real self-improvement.
 
-- **Verification Dominance**: For any fixed generator noise, sufficiently strong verification
-  enables positive expected gain. This is why code agents (with test execution as verifier)
-  improve faster than prose agents.
+- **Verification Dominance**: The paper analyzes sufficient verification quality
+  under its mathematical assumptions. Test execution alone does not establish those
+  assumptions or prove that code agents generally improve faster than prose agents.
 
 - **Universality**: ANY first-order statistical update admits an implicit GVU decomposition.
   This unifies AlphaZero, RLHF, Self-Instruct, Constitutional AI, and code agents as
   topological realizations of the same operator.
 
-**JCoder Relevance**: This proves mathematically that our existing GVU-like loop (generate
-code -> run tests -> update strategy) is the canonical mechanism. The key lever is
-verification quality, not generation quality. Invest in better test suites, not bigger
-models.
+**JCoder Relevance**: Generate -> test -> update is a useful design analogy, not
+a proof that this local implementation improves or is optimal. Measure generator
+quality, verifier errors and update effects separately against protected held-out
+tasks. Better tests are a practical priority, but their advantage over a different
+model is an empirical comparison, not a conclusion of the analogy.
 
 ### 2.3 Intrinsic Metacognitive Learning (OpenReview, ICLR 2026)
 
@@ -123,16 +145,17 @@ Works with any LLM backbone including frozen API models.
 **Claude CLI feasibility**: HIGH. Can be implemented as a JSON experience store with
 semantic state matching. JCoder already has FTS5 indexes for retrieval.
 
-### 3.2 RISE: Recursive IntroSpEction (NeurIPS 2024, deployed 2025-2026)
+### 3.2 RISE: Recursive IntroSpEction (arXiv:2407.18219; training method)
 
-**What**: Transforms single-turn prompts into multi-turn MDPs where the agent iteratively
-detects and corrects its own mistakes.
+**What**: [RISE](https://arxiv.org/abs/2407.18219) fine-tunes a model using
+multi-turn data so it can revise unsuccessful attempts. Repeated prompting of an
+unchanged model is a separate baseline, not reproduction of RISE.
 
 **How it works**:
 1. Agent generates initial response
 2. Agent reviews its own response for errors
 3. Agent generates a corrected version
-4. Process repeats for N turns (typically 3-5)
+4. Evaluate additional turns under a declared compute budget; the tested turn count is not a universal optimum
 5. Training: bootstrap on-policy rollouts with best-of-N at each turn
 
 **Results**:
@@ -140,11 +163,13 @@ detects and corrects its own mistakes.
 - Mistral-7B: +6.6% improvement
 - LLaMA2-7B: +17.7% improvement (largest gain on weakest model)
 
-**Why it matters**: The improvement is largest on weaker models, suggesting this is a
-powerful technique for getting more out of smaller, locally-runnable models.
+**Why it matters**: Reported gains concern trained checkpoints and evaluated tasks;
+they do not establish a local model-capacity diagnosis or predict JCoder's gains.
+The historical numerical result bullets above were not rechecked in this pass.
 
-**Claude CLI feasibility**: HIGH. Multi-turn self-correction is trivially implementable
-with Claude CLI tool loops. Already partially implemented in JCoder's bridge pattern.
+**Claude CLI feasibility**: A feedback-guided retry wrapper can use a frozen model,
+but RISE itself requires training and a supported checkpoint/data pipeline. JCoder's
+bridge retry pattern should be evaluated as a wrapper baseline, not labeled RISE.
 
 ### 3.3 DEEVO: Debate-Driven Evolutionary Prompt Optimization (Aug 2025)
 
@@ -267,8 +292,9 @@ unit tests. The verification signal is mathematically guaranteed correct for all
 **Critical ablation**: Removing formal verification = **51.5% COLLAPSE** in pass@1.
 Verification is not optional -- it IS the essential ingredient.
 
-**Why it matters**: Proves the GVU Verification Dominance theorem in practice. Formal
-verification creates the strongest possible self-improvement loop.
+**Why it matters**: The reported ablation motivates verification in that setting;
+it is not proof that GVU assumptions hold in JCoder. Formal guarantees are limited
+by their specification and trusted components; ordinary tests are weaker checks.
 
 **Claude CLI feasibility**: MEDIUM. Requires formal verification backend. Could
 approximate with property-based testing (Hypothesis) or comprehensive test suites.
@@ -398,16 +424,18 @@ The workshop explicitly acknowledges five failure modes:
 
 ## 5. Techniques Crackable with Claude CLI
 
-The following techniques require NO fine-tuning, NO gradient access, and NO custom
-training infrastructure. They are implementable purely through Claude CLI tool loops,
-persistent memory, and subagent orchestration.
+The historical table mixes frozen-model wrapper ideas with named methods that may
+require training. Treat the listed integration points as hypotheses, not faithful
+reproductions or measured local benefits. In particular, RISE requires fine-tuning;
+the retry-wrapper baseline below does not. Other training requirements in this
+historical table were not re-audited in this correction pass.
 
 ### Tier 1: Immediately Implementable (Days)
 
 | Technique | Core Mechanism | JCoder Integration Point |
 |-----------|---------------|--------------------------|
 | **PRAXIS** | Store state-action-result triples, retrieve by state similarity | FTS5 experience store + semantic matching |
-| **RISE** | Multi-turn self-correction loops | Bridge pattern (already partially implemented) |
+| **Feedback-guided retry wrapper (not RISE training)** | Bounded retries using external feedback | Existing bridge baseline; measure held-out benefit and cost |
 | **OpenAI Cookbook Pipeline** | Multi-grader eval + metaprompt evolution | Eval framework + versioned prompts |
 | **Remember Me, Refine Me** | Solidify frequent successes into templates | Meta-cognition -> procedural code generation |
 | **Absolute Zero Loop** | Generate problem -> solve -> verify -> learn | Self-play with pytest as verifier |
@@ -429,6 +457,7 @@ persistent memory, and subagent orchestration.
 | **PSV** | Formal verification backend (Lean, Coq, or heavy property testing) |
 | **RWML** | World model architecture + sim-to-real gap measurement |
 | **GVU (full)** | Requires weight updates for the Updater -- fine-tuning needed |
+| **RISE** | Iterative fine-tuning on multi-turn data; supported trainable checkpoint and evaluation |
 
 ---
 
@@ -558,9 +587,10 @@ Based on this research, the recommended implementation priority for JCoder:
    experience database. When the agent encounters a familiar state, retrieve and inject
    relevant past action-result pairs into the prompt.
 
-2. **RISE self-correction loop**: Wrap the existing bridge pattern in a multi-turn
-   correction cycle. After initial code generation, have the agent review its own output,
-   identify issues, and produce a corrected version. Cap at 3 iterations.
+2. **Feedback-guided retry baseline**: Evaluate the existing bridge's correction
+   cycle using independent test feedback. Select a finite attempt budget from held-out
+   marginal benefit and cost. A three-attempt cap is a possible pilot budget, not a
+   proven optimum or reproduction of RISE's training procedure.
 
 3. **Versioned prompts**: Track prompt variants with timestamps and eval scores. Enable
    rollback to previous best-performing prompts.
@@ -595,9 +625,9 @@ Based on this research, the recommended implementation priority for JCoder:
 
 ## 10. Key Takeaways
 
-1. **Verification > Generation**: The GVU theorem proves that improving verification
-   quality (better tests, formal proofs) matters MORE than improving generation quality.
-   Invest in test infrastructure first.
+1. **Measure verification and generation separately**: GVU's conditional analysis
+   does not prove which investment helps this implementation most. Qualify grader
+   reliability and compare changes with held-out tasks before claiming improvement.
 
 2. **Procedural memory is the next frontier**: All major frameworks are racing to add
    experience-based learning. PRAXIS and Remember Me, Refine Me are the leading approaches.
@@ -606,19 +636,22 @@ Based on this research, the recommended implementation priority for JCoder:
 3. **Prompt evolution works**: GEPA (ICLR 2026 oral) and DEEVO prove that automated
    prompt optimization outperforms human experts. This should be standard practice.
 
-4. **Code is the ideal self-play domain**: Automated test execution provides oracle-quality
-   verification, making code the strongest possible environment for self-improvement
-   (Verification Dominance theorem).
+4. **Tests are useful, fallible oracles**: Missing cases, wrong expected answers,
+   weak assertions, leaked solutions or candidate-controlled early exits can produce
+   false success. Use independent checks and negative controls; test execution alone
+   does not certify correctness or satisfy a self-improvement theorem.
 
-5. **3 iterations is the sweet spot**: Across all techniques, the iteration cliff appears
-   at iteration 3-5. Budget for 3-5 meaningful improvement cycles, not 10+.
+5. **Choose an iteration budget empirically**: There is no universal three-to-five
+   iteration optimum established here. Predeclare a finite pilot budget and measure
+   held-out marginal benefit, regressions and cost before increasing it.
 
 6. **The Three Laws matter**: Endure (safety), Excel (no regression), Evolve (improve).
    Every self-improvement loop needs regression detection and rollback capability.
 
-7. **No fine-tuning required for biggest wins**: The most impactful techniques (PRAXIS,
-   RISE, GEPA, SWE-RL self-play) work with frozen API models. Fine-tuning is a
-   second-order optimization, not a prerequisite.
+7. **Distinguish harness changes from training**: Some memory and prompt experiments
+   can use frozen models. RISE explicitly includes fine-tuning; an RL training method
+   is not reproduced by an API retry loop. Which approach provides the biggest local
+   benefit remains unmeasured.
 
 ---
 

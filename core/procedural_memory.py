@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from core import recency as _recency
 from core.learning_recency import RecencyPolicy, is_since
 from core.sqlite_owner import ClosingConnection
+from core.outcome_verification import OutcomeEvidence
 
 
 @dataclass
@@ -33,6 +34,19 @@ class ProceduralExperience:
     success: bool
     metadata: Dict[str, object] = field(default_factory=dict)
     timestamp: float = 0.0  # epoch seconds; filled in when read back
+
+    @property
+    def verification(self) -> OutcomeEvidence:
+        """Legacy success flags are observations, not independent evidence."""
+        raw = self.metadata.get("verification") if isinstance(self.metadata, dict) else None
+        if isinstance(raw, OutcomeEvidence):
+            return raw
+        if isinstance(raw, dict):
+            try:
+                return OutcomeEvidence(**raw)
+            except (TypeError, ValueError):
+                pass
+        return OutcomeEvidence(details="No usable stored host verification")
 
 
 class ProceduralMemory:
@@ -108,7 +122,7 @@ class ProceduralMemory:
             conn.commit()
 
     def recall(self, state_hash: str, max_results: int = 5,
-               since: Any = None) -> List[ProceduralExperience]:
+               since: Any = None, verified_only: bool = False) -> List[ProceduralExperience]:
         """What was tried in this state, newest first.
 
         ``since`` (epoch seconds or ISO time) keeps only what was stored
@@ -124,27 +138,32 @@ class ProceduralMemory:
                 """,
                 (state_hash,),
             ).fetchall()
-        return self._newest(rows, since)[:max(0, max_results)]
+        found = self._newest(rows, since)
+        if verified_only:
+            found = [exp for exp in found if exp.verification.reward is not None]
+        return found[:max(0, max_results)]
 
     def recall_ranked(self, state_hash: str, max_results: int = 5,
-                      now: Optional[float] = None) -> List[ProceduralExperience]:
+                      now: Optional[float] = None,
+                      verified_only: bool = False) -> List[ProceduralExperience]:
         """What was tried in this state, most useful first.
 
         A procedure that worked outranks one that failed; recency then
         scales the score, so of two that worked the recent one comes first,
         while an old success still beats a fresh failure.
         """
-        found = self.recall(state_hash, max_results=10_000)
+        found = self.recall(state_hash, max_results=10_000, verified_only=verified_only)
         ranked = self.recency.rerank(
             found,
-            score_of=lambda e: 1.0 if e.success else self.FAILURE_SCORE,
+            score_of=lambda e: (1.0 if e.verification.reward == 1.0 else self.FAILURE_SCORE)
+                if verified_only else (1.0 if e.success else self.FAILURE_SCORE),
             time_of=lambda e: e.timestamp or None,
             now=now,
         )
         return [exp for _score, exp in ranked[:max(0, max_results)]]
 
     def recent(self, since: Any = None,
-               limit: int = 20) -> List[ProceduralExperience]:
+               limit: int = 20, verified_only: bool = False) -> List[ProceduralExperience]:
         """Newest entries across all states: the "what is new" view."""
         if limit <= 0:
             return []
@@ -153,7 +172,10 @@ class ProceduralMemory:
                 "SELECT state_hash, action, outcome, success, metadata_json, "
                 "timestamp, rowid FROM experiences"
             ).fetchall()
-        return self._newest(rows, since)[:limit]
+        found = self._newest(rows, since)
+        if verified_only:
+            found = [exp for exp in found if exp.verification.reward is not None]
+        return found[:limit]
 
     @staticmethod
     def _newest(rows, since: Any) -> List[ProceduralExperience]:

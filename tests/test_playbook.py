@@ -183,7 +183,8 @@ class TestDistiller:
         assert [l.scope for l in lessons] == ["lang:python", "project:myproj", "global"]
         assert lessons[1].kind == "avoid"
         ev = lessons[0].evidence[0]
-        assert ev["success"] is False and ev["steps"] == "edit_file > run_tests(failed)"
+        assert ev["success"] is None and ev["reported_completion"] is False
+        assert ev["steps"] == "edit_file > run_tests(failed)"
         assert ev["why"] == "edit broke an import"
 
     def test_restating_the_task_is_not_a_lesson(self):
@@ -291,8 +292,10 @@ class TestGate:
         assert agent_solver(run_agent)(task, "")
         work = tmp_path / "work"
         work.mkdir()
+        solver = agent_solver(run_agent, workdir=str(work))
+        assert solver(task, "")  # first claims a genuinely empty scratch folder
         (work / "leftover.py").write_text("x", encoding="utf-8")
-        assert agent_solver(run_agent, workdir=str(work))(task, "")
+        assert solver(task, "")
         assert not (work / "leftover.py").exists()       # emptied between tasks
         assert not agent_solver(lambda *a: None)(task, "")   # wrote nothing
 
@@ -331,7 +334,10 @@ class TestBridge:
         added = bridge.prime_agent("fix the failing test")
         assert lesson.label in added and "# Playbook" in bridge.agent._system_prompt
         assert "Probation lessons" not in bridge.agent._system_prompt
-        bridge.on_task_complete("fix the failing test", AgentResult(True, "fixed"))
+        from core.outcome_verification import OutcomeEvidence
+        result = AgentResult(True, "fixed")
+        result.verification = OutcomeEvidence("passed", "protected-tests", True)
+        bridge.on_task_complete("fix the failing test", result)
         assert store.get(lesson.lesson_id).uses == 1
         assert store.get(lesson.lesson_id).successes == 1
         # The next run starts from the base prompt again: blocks never stack.
@@ -560,22 +566,27 @@ class TestIsolatedRuns:
 
     def test_gate_and_training_runs_get_an_empty_memory(self, tmp_path):
         from cli.playbook_cmd import _run_isolated
-
-        class Tools:
-            _memory = "real memory"
-
-        class Agent:
-            _system_prompt = "base"
-            _tools = Tools()
-
-            def run(self, text):
-                self.seen = (self._system_prompt, self._tools._memory)
-                return "done"
-        agent = Agent()
-        assert _run_isolated(agent, "base", "task", "Playbook: L1") == "done"
-        prompt, memory = agent.seen
-        assert prompt.endswith("# Playbook\nPlaybook: L1") and memory != "real memory"
-        assert agent._tools._memory == "real memory" and agent._system_prompt == "base"
+        from agent.core import Agent
+        from agent.tools import ToolRegistry
+        from agent.llm_backend import ChatResponse
+        from unittest.mock import MagicMock
+        class Backend:
+            def chat(self, messages, tools, **kwargs):
+                self.seen = (messages[0]["content"], {t["function"]["name"] for t in tools})
+                return ChatResponse(content="done")
+        backend = Backend()
+        memory, sessions = MagicMock(), MagicMock()
+        tools = ToolRegistry(working_dir=str(tmp_path), memory=memory,
+                             rag_callback=lambda _: "private previous answer")
+        agent = Agent(backend, tools, system_prompt="base", session_store=sessions)
+        agent._history = [{"role": "user", "content": "private prior task"}]
+        assert _run_isolated(agent, "base", "task", "Playbook: L1").summary == "done"
+        prompt, names = backend.seen
+        assert prompt.endswith("# Playbook\nPlaybook: L1")
+        assert not {"memory_search", "memory_store", "rag_query"} & names
+        assert agent._tools is tools and tools._memory is memory
+        assert agent._history == [{"role": "user", "content": "private prior task"}]
+        sessions.save.assert_not_called()
 
 
 @pytest.mark.skipif(not __import__("shutil").which("wsl.exe"), reason="needs WSL")

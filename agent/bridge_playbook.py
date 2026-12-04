@@ -47,7 +47,9 @@ class BridgePlaybookMixin:
         self._playbook_shown = []
         if shown:
             try:
-                store.record_use(shown, bool(getattr(result, "success", False)))
+                from core.outcome_verification import verified_reward
+                reward = verified_reward(getattr(result, "verification", None))
+                store.record_use(shown, None if reward is None else reward == 1.0)
             except Exception as exc:
                 log.warning("Playbook tally: %s", exc)
         distiller = getattr(self, "distiller", None)

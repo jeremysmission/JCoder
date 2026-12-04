@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from core.experience_replay import Experience, ExperienceStore
+from core.outcome_verification import OutcomeEvidence
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +58,12 @@ class TestExperience:
 
 class TestP2Value:
 
+    @pytest.mark.parametrize("kwargs", [{"q_learning_rate": 2}, {"q_value_weight": -1},
+                                        {"p2value_alpha": float("nan")}, {"near_miss_boost": float("inf")}])
+    def test_invalid_priority_configuration_rejected(self, tmp_path, kwargs):
+        with pytest.raises(ValueError):
+            _store(tmp_path, **kwargs)
+
     def test_confidence_only_when_no_tests(self, tmp_path):
         s = _store(tmp_path)
         p2v = s.compute_p2value(confidence=0.8)
@@ -100,6 +107,63 @@ class TestP2Value:
 # ---------------------------------------------------------------------------
 
 class TestStore:
+
+    def test_old_database_migrates_without_retrovalidating_self_scores(self, tmp_path):
+        import sqlite3
+        path = tmp_path / "old.db"
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE experiences (exp_id TEXT PRIMARY KEY, query TEXT NOT NULL, answer TEXT NOT NULL, source_files_json TEXT, confidence REAL, timestamp REAL, use_count INTEGER DEFAULT 0, keywords TEXT)")
+            conn.execute("INSERT INTO experiences VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         ("old", "parser cache", _code_answer(), "[]", 0.99, 1.0, 0, "cache parser"))
+        store = ExperienceStore(str(path))
+        assert store.recent()[0].answer == _code_answer()
+        assert store.retrieve("parser cache", verified_only=True) == []
+        assert store.recent()[0].verification.verdict == "unknown"
+
+    def test_verification_round_trips_and_legacy_rows_do_not_become_verified(self, tmp_path):
+        s = _store(tmp_path)
+        evidence = OutcomeEvidence("passed", "protected-parser-suite", True,
+                                   "expected outputs matched", ("results.json",))
+        s.store("checked", "parser checked", _code_answer(), [], 0.9, verification=evidence)
+        s.store("legacy", "parser legacy", _code_answer(), [], 0.99)
+        # Simulate an entry predating the new nullable column.
+        with s._connect() as conn:
+            conn.execute("UPDATE experiences SET verification_json=NULL WHERE exp_id='legacy'")
+            conn.commit()
+        verified = s.retrieve("parser", verified_only=True)
+        assert [e.exp_id for e in verified] == ["checked"]
+        assert verified[0].verification == evidence
+        legacy = next(e for e in s.recent() if e.exp_id == "legacy")
+        assert legacy.verification.reward is None
+        assert "Unverified past attempts" in s.format_as_examples([legacy])
+        assert "verified successful" not in s.format_as_examples([legacy])
+
+    def test_upsert_full_store_does_not_evict_unrelated_entry(self, tmp_path):
+        s = _store(tmp_path)
+        s.MAX_EXPERIENCES = 2
+        s.store("a", "parser first", _code_answer(), [], 0.7)
+        s.store("b", "parser second", _code_answer(), [], 0.9)
+        s.store("b", "parser second", _code_answer(), [], 0.95)
+        assert {e.exp_id for e in s.recent()} == {"a", "b"}
+
+    @pytest.mark.parametrize("confidence", [float("nan"), float("inf"), -0.1, 1.1])
+    def test_invalid_confidence_is_not_durable_success(self, tmp_path, confidence):
+        s = _store(tmp_path)
+        assert not s.store("bad", "parser", _code_answer(), [], confidence)
+        assert s.stats() == {"total": 0}
+
+    def test_known_failed_validation_cannot_be_positive_example(self, tmp_path):
+        s = _store(tmp_path)
+        assert s.store("partial", "parser", _code_answer(), [], 1.0,
+                       pass_count=9, fail_count=1)
+        assert s.retrieve("parser") == []
+        failure = s.retrieve("parser", include_failures=True)[0]
+        assert failure.is_failure and failure.pass_count == 9
+        assert "successful past interactions" not in s.format_as_examples([failure])
+        with s._connect() as conn:
+            conn.execute("UPDATE experiences SET outcome='success' WHERE exp_id='partial'")
+            conn.commit()
+        assert s.stats()["failures"] == 1  # legacy near-miss row keeps its failed status
 
     def test_stores_valid_experience(self, tmp_path):
         s = _store(tmp_path)
@@ -155,6 +219,19 @@ class TestStore:
 
 class TestRetrieve:
 
+    def test_distinct_questions_with_same_keyword_set_are_not_superseded(self, tmp_path):
+        s = _store(tmp_path)
+        s.store("on", "use parser cache", _code_answer(), [], 0.8)
+        s.store("off", "do not use parser cache", _code_answer(), [], 0.8)
+        assert {e.exp_id for e in s.retrieve("parser cache")} == {"on", "off"}
+
+    def test_nonpositive_top_k_has_no_results_or_use_side_effect(self, tmp_path):
+        s = _store(tmp_path)
+        s.store("a", "parser cache first", _code_answer(), [], 0.8)
+        s.store("b", "parser cache second", _code_answer(), [], 0.8)
+        assert s.retrieve("parser cache", top_k=-1) == []
+        assert all(e.use_count == 0 for e in s.recent())
+
     def test_retrieves_by_keyword(self, tmp_path):
         s = _store(tmp_path)
         s.store("e1", "sort algorithm python", _code_answer(), ["sort.py"], 0.9)
@@ -170,7 +247,9 @@ class TestRetrieve:
         s.store("high", "implement sort",
                 _code_answer("def sort_impl(data):\n    result = sorted(data)\n    return result  # optimized"),
                 [], 0.9, pass_count=9, fail_count=1)
-        results = s.retrieve("implement sort")
+        # Repair-priority candidates are not positive few-shot demonstrations.
+        assert s.retrieve("implement sort") == []
+        results = s.retrieve("implement sort", include_failures=True)
         assert len(results) == 2
         # Higher p2value should rank first
         assert results[0].p2value >= results[1].p2value
@@ -183,7 +262,8 @@ class TestRetrieve:
         s.store("near_miss", "binary search tree",
                 _code_answer("def search(tree, key):\n    node = find_node(tree, key)\n    return node  # near miss"),
                 [], 0.7, pass_count=9, fail_count=1)
-        results = s.retrieve("binary search tree")
+        assert s.retrieve("binary search tree") == []
+        results = s.retrieve("binary search tree", include_failures=True)
         assert len(results) == 2
         assert results[0].exp_id == "near_miss"
 
@@ -259,6 +339,23 @@ class TestReplayBlend:
 
 class TestFormatAndStats:
 
+    def test_prompt_budget_includes_headers_and_reports_actual_membership(self, tmp_path):
+        s = _store(tmp_path)
+        exps = [Experience(str(i), "parser " + str(i), _code_answer(), [], 0.9, 1.0)
+                for i in range(2)]
+        one, ids = s.format_as_examples_with_ids(exps[:1])
+        assert ids == ["0"]
+        text, included = s.format_as_examples_with_ids(exps, max_chars=len(one))
+        assert len(text) <= len(one) and included == ["0"]
+
+    def test_invalid_reward_does_not_erase_previous_q_value(self, tmp_path):
+        s = _store(tmp_path)
+        s.store("a", "parser cache", _code_answer(), [], 0.8)
+        s.update_q_value("a", 1.0)
+        with pytest.raises(ValueError):
+            s.update_q_value("a", float("nan"))
+        assert s.recent()[0].q_value == pytest.approx(0.2)
+
     def test_format_as_examples(self, tmp_path):
         s = _store(tmp_path)
         exps = [
@@ -318,7 +415,8 @@ class TestGateNearMissPriority:
             ["hash.py"], confidence=0.75, pass_count=9, fail_count=1,
         )
 
-        results = s.retrieve("hash table chaining")
+        assert s.retrieve("hash table chaining") == []
+        results = s.retrieve("hash table chaining", include_failures=True)
         assert len(results) == 2
         assert results[0].exp_id == "near", (
             f"Near-miss should rank first, got {results[0].exp_id}"

@@ -24,6 +24,7 @@ import pytest
 from agent.bridge import AgentBridge
 from agent.bridge_learning import query_coverage, tool_sequence
 from agent.core import AgentResult, AgentStep
+from core.outcome_verification import OutcomeEvidence
 
 DAY = 86400.0
 GOOD_ANSWER = (
@@ -49,7 +50,8 @@ def _result(success=True, summary=GOOD_ANSWER, tools=("read_file", "edit_file"),
     ]
     return AgentResult(success=success, summary=summary, steps=steps,
                        total_input_tokens=100, total_output_tokens=50,
-                       total_elapsed_s=1.0, iterations=iterations)
+                       total_elapsed_s=1.0, iterations=iterations,
+                       verification=OutcomeEvidence("passed" if success else "failed", "unit-test-oracle", True))
 
 
 class _Agent:
@@ -164,7 +166,7 @@ class _Reflection:
                 "useful": self.confidence, "confidence": self.confidence}
 
 
-def _pipeline(experience, reflection):
+def _pipeline(experience, reflection, outcome_verifier=None):
     from core.self_learning_pipeline import SelfLearningPipeline
     retriever = MagicMock()
     retriever.retrieve.return_value = [
@@ -173,7 +175,8 @@ def _pipeline(experience, reflection):
     runtime = MagicMock()
     runtime.generate.return_value = GOOD_ANSWER
     return SelfLearningPipeline(retriever=retriever, runtime=runtime,
-                                experience=experience, reflection=reflection)
+                                experience=experience, reflection=reflection,
+                                outcome_verifier=outcome_verifier)
 
 
 def _q_value(db_path, exp_id) -> float:
@@ -190,18 +193,21 @@ class TestScoresAreWritten:
         """q_value is 30% of the replay ranking and was 0 for every row:
         update_q_value had no caller."""
         from core.experience_replay import ExperienceStore
+        from core.outcome_verification import OutcomeEvidence
         store = ExperienceStore(str(tmp_path / "exp.db"))
         question = "How are the retry settings read from the config file"
-        assert store.store("seed", question, GOOD_ANSWER, ["core/config.py"], 0.9)
+        evidence = OutcomeEvidence("passed", "protected-config-fixture", True)
+        assert store.store("seed", question, GOOD_ANSWER, ["core/config.py"], 0.9,
+                           verification=evidence)
         assert _q_value(tmp_path / "exp.db", "seed") == 0.0
 
-        pipeline = _pipeline(store, _Reflection(0.9))
+        pipeline = _pipeline(store, _Reflection(0.9), outcome_verifier=lambda *_: evidence)
         pipeline.answer(question)
         # the example went into the prompt ...
         system_prompt = pipeline.runtime.generate.call_args.kwargs["system_prompt"]
         assert "load_config(path)" in system_prompt
         # ... and is credited with how the answer turned out
-        assert _q_value(tmp_path / "exp.db", "seed") == pytest.approx(0.2 * 0.9)
+        assert _q_value(tmp_path / "exp.db", "seed") == pytest.approx(0.2 * 1.0)
 
     def test_no_measured_outcome_no_credit(self, tmp_path):
         from core.experience_replay import ExperienceStore
@@ -404,10 +410,12 @@ class TestFeedbackRouter:
 
         question = "How is the upload retry budget computed"
         router.route(Outcome(query=question, answer=GOOD_ANSWER, score=0.9,
-                             source="smart_orchestrator"))
+                             source="smart_orchestrator",
+                             verification=OutcomeEvidence("passed", "protected-fixture", True)))
         router.route(Outcome(query="Why does decode_frame fail on fragments",
                              answer="", score=0.1, source="smart_orchestrator",
-                             error="ValueError: incomplete frame in decode_frame()"))
+                             error="ValueError: incomplete frame in decode_frame()",
+                             verification=OutcomeEvidence("failed", "protected-frame-fixture", True)))
         router.route(Outcome(query="An outcome with nothing to learn from",
                              answer="", score=0.0, source="smart_orchestrator"))
 
@@ -429,7 +437,8 @@ class TestFeedbackRouter:
             strategy_id = conn.execute(
                 "SELECT strategy_id FROM strategies LIMIT 1").fetchone()[0]
         router.route(Outcome(query="how does the tokenizer work", answer="x",
-                             score=0.7, metadata={"strategy_id": strategy_id}))
+                             score=0.7, metadata={"strategy_id": strategy_id},
+                             verification=OutcomeEvidence("passed", "protected-tokenizer-fixture", True)))
         assert [o["strategy_id"] for o in evolver.recent_outcomes()] == [strategy_id]
 
 
@@ -543,10 +552,12 @@ class TestLearningCycle:
 
     def test_cycle_digest_reads_the_stores(self, tmp_path):
         from core.experience_replay import ExperienceStore
+        from core.outcome_verification import OutcomeEvidence
         from scripts.learning_cycle import whats_new_for_cycle
         store = ExperienceStore(str(tmp_path / "exp.db"))
         store.store("f1", "How are websocket frames decoded",
-                    "[FAIL] decode_frame() raised", [], 0.0, negative=True)
+                    "[FAIL] decode_frame() raised", [], 0.0, negative=True,
+                    verification=OutcomeEvidence("failed", "fixture:decode-check", True))
         text, queries = whats_new_for_cycle(time.time() - DAY,
                                             stores={"experience": store})
         assert "websocket frames" in text

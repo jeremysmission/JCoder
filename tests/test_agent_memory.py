@@ -13,6 +13,7 @@ import pytest
 from agent.core import AgentResult, AgentStep
 from agent.memory import AgentMemory, MemoryEntry
 from agent.tools import ToolRegistry
+from core.outcome_verification import OutcomeEvidence
 from core.config import StorageConfig
 from core.federated_search import FederatedSearch, SearchResult
 from core.index_engine import IndexEngine
@@ -36,6 +37,7 @@ def _result(success=True, summary="Done.") -> AgentResult:
         steps=[AgentStep(1, "read_file", {"path": "f.py"}, "ok", True, 0.1)],
         total_input_tokens=500, total_output_tokens=200,
         total_elapsed_s=1.5, iterations=1,
+        verification=OutcomeEvidence("passed" if success else "failed", "unit-test-oracle", True),
     )
 
 

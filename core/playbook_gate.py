@@ -9,7 +9,8 @@ fix one task and break another (WikiTrace, arXiv 2611.14320, reports
 memory-induced regressions separately for this reason):
 
   * broke any task that passed without it  -> retired
-  * broke nothing                          -> active (promoted)
+  * broke nothing, at least one passed, and no unknown checks -> active
+  * empty/out-of-scope bank, all failed, unavailable judge -> probation
     (with ``require_gain`` it must also fix at least one task, the stricter
     SkillOpt rule, arXiv 2605.23904; with a small bank that seldom fires,
     so it is off by default)
@@ -25,14 +26,17 @@ evidence.
 from __future__ import annotations
 
 import json
+import ast
 import logging
 import os
+import secrets
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from core.playbook import ACTIVE, PROBATION, RETIRED, Lesson, PlaybookStore, rule_words
+from core.playbook_provenance import origin_keys, task_fingerprint
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +56,11 @@ class GateTask:
     io_tests: List[Dict[str, str]] = field(default_factory=list)
     time_limit: float = 2.0
     rating: int = 0
+    scopes: List[str] = field(default_factory=list)
+
+    def fingerprint(self) -> str:
+        """Identity includes the protected checks, not just a reusable display id."""
+        return task_fingerprint(self)
 
     def words(self) -> set:
         return rule_words(" ".join([self.title, self.description, self.category]))
@@ -77,6 +86,8 @@ class Verdict:
     fixed: List[str] = field(default_factory=list)
     broke: List[str] = field(default_factory=list)
     tasks: List[str] = field(default_factory=list)
+    inconclusive: List[str] = field(default_factory=list)
+    origins_complete: bool = True
 
     def note(self) -> str:
         parts = [f"gate: {self.passed_with}/{len(self.tasks)} with, "
@@ -85,6 +96,14 @@ class Verdict:
             parts.append("fixed " + ", ".join(self.fixed))
         if self.broke:
             parts.append("BROKE " + ", ".join(self.broke))
+        if self.inconclusive:
+            parts.append("inconclusive " + ", ".join(self.inconclusive))
+        if not self.tasks:
+            parts.append("no independent in-scope holdout tasks")
+        if not self.origins_complete:
+            parts.append("legacy origin history incomplete; owner review required")
+        elif not self.passed_with:
+            parts.append("no passing treatment evidence")
         return "; ".join(parts)
 
 
@@ -129,7 +148,7 @@ def load_tasks(path: str) -> List[GateTask]:
             test_code=str(test_code), expected_function=str(function),
             category=str(item.get("category", "")), io_tests=list(io_tests),
             time_limit=float(item.get("time_limit") or 2.0),
-            rating=int(item.get("rating") or 0)))
+            rating=int(item.get("rating") or 0), scopes=list(item.get("scopes") or [])))
     return out
 
 
@@ -152,7 +171,7 @@ def _clip(text: str, limit: int = 300) -> str:
     return text if len(text) <= limit else text[:limit] + " ..."
 
 
-def check(code: str, task: GateTask, timeout_s: int = 10) -> "tuple[bool, str]":
+def check(code: str, task: GateTask, timeout_s: int = 10) -> "tuple[Optional[bool], str]":
     """Run a solution against the task's tests in the isolated sandbox.
 
     Returns ``(passed, detail)``; ``detail`` says why it failed (the error,
@@ -165,15 +184,19 @@ def check(code: str, task: GateTask, timeout_s: int = 10) -> "tuple[bool, str]":
     if not code.strip():
         return False, "no code was written"
     if task.io_tests:
+        if any(not isinstance(test, dict) or
+               not isinstance(test.get("input"), str) or
+               not isinstance(test.get("output"), str) for test in task.io_tests):
+            return None, "program oracle needs explicit string input and output for every test"
         limit = max(2.0, task.time_limit * 3)     # Python is slower than the judge's C++
         for i, test in enumerate(task.io_tests, 1):
             try:
                 done = run_isolated(code.strip() + "\n", timeout_s=limit,
                                     stdin=test.get("input", ""))
             except subprocess.TimeoutExpired:
-                return False, f"test {i}: took longer than {limit:g} s"
+                return None, f"test {i}: took longer than {limit:g} s (inconclusive)"
             except OSError as exc:
-                return False, f"test {i}: could not run ({exc})"
+                return None, f"test {i}: could not run ({type(exc).__name__})"
             if done.returncode != 0:
                 return False, f"test {i}: crashed: {_clip(done.stderr, 400)}"
             if (done.stdout or "").split() != (test.get("output") or "").split():
@@ -182,17 +205,44 @@ def check(code: str, task: GateTask, timeout_s: int = 10) -> "tuple[bool, str]":
                                f"\ngot: {_clip(done.stdout, 150)}")
         return True, f"all {len(task.io_tests)} tests passed"
     try:
-        done = run_isolated(code.strip() + "\n\n" + task.test_code.strip(), timeout_s=timeout_s)
+        if not task.test_code.strip() or not task.expected_function.strip():
+            return None, "no function/check oracle configured"
+        try:
+            tree = ast.parse(task.test_code)
+        except SyntaxError:
+            return None, "function oracle has invalid syntax"
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        if task.expected_function not in names or not any(
+                isinstance(node, (ast.Assert, ast.Raise)) for node in ast.walk(tree)):
+            return None, "function oracle must exercise its entrypoint and check expectations"
+        marker = "JCODER_JUDGE_COMPLETED_" + secrets.token_hex(24)
+        # Execute the candidate and protected oracle in a separate namespace.
+        # Only oracle output counts; candidate initialization printing PASS or
+        # SystemExit(0) cannot impersonate completion of the checks.
+        script = (
+            "import contextlib, io\n"
+            "_exec, _compile, _print = exec, compile, print\n"
+            "_capture, _redirect = io.StringIO, contextlib.redirect_stdout\n"
+            "_namespace = {'__name__': '__candidate__'}\n"
+            "with _redirect(_capture()):\n"
+            f"    _exec(_compile({code!r}, '<candidate>', 'exec'), _namespace)\n"
+            f"assert callable(_namespace.get({task.expected_function!r})), 'missing entrypoint'\n"
+            "_judge_output = _capture()\n"
+            "with _redirect(_judge_output):\n"
+            f"    _exec(_compile({task.test_code!r}, '<judge>', 'exec'), _namespace)\n"
+            "if 'PASS' in _judge_output.getvalue().splitlines():\n"
+            f"    _print({marker!r})\n")
+        done = run_isolated(script, timeout_s=timeout_s)
     except subprocess.TimeoutExpired:
-        return False, f"took longer than {timeout_s} s"
+        return None, f"took longer than {timeout_s} s (inconclusive)"
     except OSError as exc:
-        return False, f"could not run ({exc})"
-    if done.returncode == 0 and "PASS" in (done.stdout or ""):
+        return None, f"could not run ({type(exc).__name__})"
+    if done.returncode == 0 and marker in (done.stdout or "").splitlines():
         return True, "test passed"
-    return False, _clip(done.stderr or done.stdout or "no PASS printed", 500)
+    return False, _clip(done.stderr or done.stdout or "judge did not complete with PASS", 500)
 
 
-def passes(code: str, task: GateTask, timeout_s: int = 10) -> bool:
+def passes(code: str, task: GateTask, timeout_s: int = 10) -> Optional[bool]:
     """Run solution + test in the isolated sandbox; True when it prints PASS."""
     return check(code, task, timeout_s)[0]
 
@@ -208,21 +258,8 @@ def code_solver(ask: Callable[[str], str]) -> Callable[[GateTask, str], bool]:
             return passes(extract_code(ask(prompt)), task)
         except Exception as exc:
             log.warning("Gate solver: %s", exc)
-            return False
+            return None
     return solve
-
-
-def _empty(folder: str) -> None:
-    import shutil
-    for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
 
 
 def agent_solver(run_agent: Callable[[str, str, str], Any],
@@ -236,14 +273,17 @@ def agent_solver(run_agent: Callable[[str, str, str], Any],
     ``workdir`` (an agent built for one folder) that folder is emptied
     before every task; otherwise each task gets a new temporary folder.
     """
-    def attempt(task: GateTask, lessons_text: str, wd: str) -> bool:
+    from core.playbook_scratch import PlaybookScratch
+    scratch = PlaybookScratch(workdir) if workdir else None
+
+    def attempt(task: GateTask, lessons_text: str, wd: str) -> Optional[bool]:
         text = (f"{task.prompt()}\n\nWrite the solution to {file_name} in the "
                 f"current folder, then finish.")
         try:
             run_agent(text, lessons_text, wd)
         except Exception as exc:
             log.warning("Gate agent run: %s", exc)
-            return False
+            return None
         path = os.path.join(wd, file_name)
         if not os.path.exists(path):
             return False
@@ -252,9 +292,11 @@ def agent_solver(run_agent: Callable[[str, str, str], Any],
 
     def solve(task: GateTask, lessons_text: str) -> bool:
         if workdir:
-            os.makedirs(workdir, exist_ok=True)
-            _empty(workdir)
-            return attempt(task, lessons_text, workdir)
+            try:
+                return attempt(task, lessons_text, scratch.reset())
+            except (OSError, ValueError) as exc:
+                log.warning("Gate scratch unavailable: %s", exc)
+                return None
         with tempfile.TemporaryDirectory(prefix="jcoder_gate_") as wd:
             return attempt(task, lessons_text, wd)
     return solve
@@ -273,27 +315,55 @@ class PlaybookGate:
         self.tasks_per_lesson = max(1, int(tasks_per_lesson))
         self.require_gain = bool(require_gain)
         self.progress = progress or (lambda _msg: None)
-        self._baseline: Dict[str, bool] = {}
+        self._baseline: Dict[str, Optional[bool]] = {}
 
     def tasks_for(self, lesson: Lesson) -> List[GateTask]:
         """The bank's tasks closest to the lesson's words, topped up with the
         rest in bank order, so an unrelated lesson is still checked for harm."""
         words = rule_words(lesson.rule + " " + lesson.when)
-        ranked = sorted(self.tasks, key=lambda t: -len(words & t.words()))
+        origins = lesson.evidence or []
+        if not lesson.origins_complete:
+            return []
+        known_origins = self.store.origins(lesson.lesson_id) | origin_keys(origins)
+        eligible = []
+        for task in self.tasks:
+            # All current solver adapters ask for Python; other scope claims
+            # require an explicitly matching bank rather than accidental transfer.
+            if lesson.scope.startswith("lang:") and lesson.scope != "lang:python":
+                continue
+            if lesson.scope.startswith("project:") and lesson.scope not in task.scopes:
+                continue
+            if known_origins & origin_keys([{"task_id": task.task_id,
+                    "task_fingerprint": task.fingerprint(), "task": task.prompt()}]):
+                continue
+            eligible.append(task)
+        ranked = sorted(eligible, key=lambda t: -len(words & t.words()))
         return ranked[:self.tasks_per_lesson]
 
-    def baseline(self, task: GateTask) -> bool:
-        if task.task_id not in self._baseline:
-            self._baseline[task.task_id] = bool(self.solve(task, ""))
-        return self._baseline[task.task_id]
+    def _solve(self, task: GateTask, text: str) -> Optional[bool]:
+        try:
+            value = self.solve(task, text)
+            return value if type(value) is bool else None
+        except Exception as exc:
+            log.warning("Gate outcome unavailable: %s", type(exc).__name__)
+            return None
+
+    def baseline(self, task: GateTask) -> Optional[bool]:
+        key = task.fingerprint()
+        if key not in self._baseline:
+            self._baseline[key] = self._solve(task, "")
+        return self._baseline[key]
 
     def check(self, lesson: Lesson, apply: bool = True) -> Verdict:
         tasks = self.tasks_for(lesson)
         text = self.store.render([lesson])
-        fixed, broke, with_n, without_n = [], [], 0, 0
+        fixed, broke, inconclusive, with_n, without_n = [], [], [], 0, 0
         for task in tasks:
             before = self.baseline(task)
-            after = bool(self.solve(task, text))
+            after = self._solve(task, text)
+            if before is None or after is None:
+                inconclusive.append(task.task_id)
+                continue
             without_n += before
             with_n += after
             if after and not before:
@@ -302,12 +372,12 @@ class PlaybookGate:
                 broke.append(task.task_id)
         if broke:
             status = RETIRED
-        elif self.require_gain and not fixed:
+        elif not tasks or not with_n or inconclusive or (self.require_gain and not fixed):
             status = PROBATION
         else:
             status = ACTIVE
         verdict = Verdict(lesson.lesson_id, status, without_n, with_n, fixed, broke,
-                          [t.task_id for t in tasks])
+                          [t.task_id for t in tasks], inconclusive, lesson.origins_complete)
         if apply:
             self.store.set_status(lesson.lesson_id, status, note=verdict.note())
         self.progress(f"{lesson.label}: {status} ({verdict.note()})")
@@ -316,6 +386,7 @@ class PlaybookGate:
     def run(self, limit: int = 0, lesson_ids: Optional[Sequence[int]] = None,
             apply: bool = True) -> List[Verdict]:
         """Check probation lessons (or the given ids), oldest first."""
+        self._baseline.clear()  # never reuse earlier model/config runs' outcomes
         if lesson_ids:
             lessons = [self.store.get(i) for i in lesson_ids]
             lessons = [l for l in lessons if l is not None]

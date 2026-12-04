@@ -22,6 +22,13 @@ from core.continual_learner import (
     RegressionCheck,
 )
 from core.self_learning_pipeline import PipelineAnswer, SelfLearningPipeline
+from core.outcome_verification import OutcomeEvidence
+
+
+def _checked_fixture_outcome(question, answer, chunks):
+    """Host fixture for reward wiring; does not claim model confidence is a check."""
+    assert answer == "def foo(): pass  # generated"
+    return OutcomeEvidence("passed", "fixture:exact-generated-answer", True)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
@@ -351,22 +358,24 @@ class TestPipelineFullCycle:
         pipe.answer("test query")
         exp.retrieve.assert_called_once()
 
-    def test_experience_stored_on_high_confidence(self):
+    def test_experience_stored_on_verified_outcome(self):
         exp = MagicMock()
         exp.retrieve.return_value = []
         exp.format_as_examples.return_value = ""
         refl = MagicMock()
         refl.full_reflection.return_value = {"confidence": 0.85}
-        pipe = _make_pipeline(experience=exp, reflection=refl)
+        pipe = _make_pipeline(experience=exp, reflection=refl,
+                              outcome_verifier=_checked_fixture_outcome)
         pipe.answer("test query")
         exp.store.assert_called_once()
 
-    def test_experience_not_stored_on_low_confidence(self):
+    @pytest.mark.parametrize("confidence", [0.3, 0.99])
+    def test_self_confidence_without_verification_cannot_store(self, confidence):
         exp = MagicMock()
         exp.retrieve.return_value = []
         exp.format_as_examples.return_value = ""
         refl = MagicMock()
-        refl.full_reflection.return_value = {"confidence": 0.3}
+        refl.full_reflection.return_value = {"confidence": confidence}
         pipe = _make_pipeline(experience=exp, reflection=refl)
         pipe.answer("test query")
         exp.store.assert_not_called()
@@ -417,7 +426,8 @@ class TestQDArchiveIntegration:
         stig.boost_scores.return_value = [("c1", 0.9)]
         refl = MagicMock()
         refl.full_reflection.return_value = {"confidence": 0.8}
-        pipe = _make_pipeline(stigmergy=stig, reflection=refl)
+        pipe = _make_pipeline(stigmergy=stig, reflection=refl,
+                              outcome_verifier=_checked_fixture_outcome)
         pipe.answer("test")
         stig.deposit.assert_called_once()
 
@@ -436,7 +446,8 @@ class TestFeedbackLoopClosure:
     def test_meta_outcome_reported(self):
         meta = MagicMock()
         meta.select_strategy.return_value = ("standard", MagicMock(query_type="explain"))
-        pipe = _make_pipeline(meta_controller=meta)
+        pipe = _make_pipeline(meta_controller=meta,
+                              outcome_verifier=_checked_fixture_outcome)
         with patch("core.self_learning_pipeline.classify_query", lambda q: "explain"):
             pipe.answer("how does X work")
         meta.report_outcome.assert_called_once()

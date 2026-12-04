@@ -271,6 +271,32 @@ class TestAutoPrioritizer:
 # ---------------------------------------------------------------------------
 
 class TestRecursiveMetaLearner:
+
+    def test_source_credit_is_once_per_evolution_even_if_source_list_repeats(self, meta_learner):
+        meta_learner.record_evolution(["paper", "paper"], "mutate", "accepted", 2.0)
+        source = meta_learner._sources.get_sources()[0]
+        strategy = meta_learner._strategies.get_strategies()[0]
+        assert source.total_uses == source.accepted_uses == strategy.total_attempts == 1
+        assert source.cumulative_improvement == 2.0
+
+    @pytest.mark.parametrize("total,accepted", [(0, 0), (1, 2), (-1, 0), (3, -1)])
+    def test_impossible_weekly_counts_are_rejected(self, meta_learner, total, accepted):
+        with pytest.raises(ValueError):
+            meta_learner.snapshot_week(1, total, accepted)
+        assert meta_learner.stats()["weekly_snapshots"] == 0
+
+    def test_strategy_history_is_not_silently_limited_to_200(self, meta_learner):
+        for i in range(201):
+            meta_learner.register_strategy(str(i), str(i))
+        meta_learner.record_evolution([], "200", "accepted", 1.0)
+        assert len(meta_learner._strategies.get_strategies()) == 201
+        assert meta_learner._acceptance_rate() == 1.0
+
+    def test_nonfinite_improvement_does_not_partially_credit_sources(self, meta_learner):
+        with pytest.raises(ValueError):
+            meta_learner.record_evolution(["paper"], "mutate", "accepted", float("nan"))
+        assert meta_learner._sources.get_sources() == []
+        assert meta_learner._strategies.get_strategies() == []
     def test_register_and_record(self, meta_learner):
         meta_learner.register_source("s1", "dataset", "CodeSearchNet")
         meta_learner.register_strategy("st1", "random_mutate")
@@ -334,8 +360,8 @@ class TestRecursiveMetaLearner:
         assert stats["total_strategies"] == 1
         assert stats["optimization_cycles"] == 0
 
-    def test_full_feedback_loop(self, meta_learner):
-        """Gate: demonstrate acceptance rate improvement via meta-learning."""
+    def test_reports_supplied_outcomes_and_priority_changes(self, meta_learner):
+        """Synthetic bookkeeping check; this does not establish autonomous gain."""
         # Register sources and strategies
         for i in range(5):
             meta_learner.register_source(f"src_{i}", "dataset", f"dataset_{i}")

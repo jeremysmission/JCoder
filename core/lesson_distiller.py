@@ -24,6 +24,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from core.playbook import GLOBAL_SCOPE, Lesson, similarity
+from core.outcome_verification import OutcomeEvidence, verified_reward
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,8 @@ Answer with JSON only, a list of objects:
 def describe_attempts(attempts: Sequence[Dict[str, Any]], code_chars: int = 1500) -> str:
     """Attempts as text: verdict, the judge's feedback, the start of the code."""
     blocks = []
-    for i, att in enumerate(attempts, 1):
+    code_chars = max(0, min(1500, int(code_chars)))
+    for i, att in enumerate(list(attempts)[:3], 1):
         head = f"Attempt {i}: {'PASSED' if att.get('ok') else 'FAILED'}"
         if i > 1:
             head += " (made after seeing the feedback above)"
@@ -192,7 +194,7 @@ class LessonDistiller:
 
     def __init__(self, ask: Callable[[str], str], limit: int = MAX_LESSONS_PER_RUN):
         self.ask = ask
-        self.limit = max(1, int(limit))
+        self.limit = min(MAX_LESSONS_PER_RUN, max(1, int(limit)))
 
     @classmethod
     def for_backend(cls, backend: Any, max_tokens: int = 700) -> "LessonDistiller":
@@ -206,10 +208,17 @@ class LessonDistiller:
     def distill(self, task: str, result: Any, working_dir: str = ".",
                 now: Optional[float] = None) -> List[Lesson]:
         steps = list(getattr(result, "steps", []) or [])
-        success = bool(getattr(result, "success", False))
+        reported = bool(getattr(result, "success", False))
+        verification = getattr(result, "verification", None)
+        reward = verified_reward(verification)
+        success = None if reward is None else reward == 1.0
+        verdict = ("independently PASSED" if success is True else
+                   "independently FAILED" if success is False else
+                   "unverified correctness (agent reported " +
+                   ("completion" if reported else "incompletion") + ")")
         prompt = PROMPT.format(
             task=_short(task, 600),
-            verdict="succeeded" if success else "FAILED",
+            verdict=verdict,
             steps=describe_steps(steps),
             summary=_short(getattr(result, "summary", ""), 600),
             limit=self.limit)
@@ -218,10 +227,15 @@ class LessonDistiller:
         except Exception as exc:
             log.warning("Lesson distiller: %s", exc)
             return []
-        return self._lessons(reply, task, success=success, trail=step_trail(steps),
-                             outcome=getattr(result, "summary", ""),
-                             langs=languages_of(steps, working_dir, task),
-                             working_dir=working_dir, now=now)
+        lessons = self._lessons(reply, task, success=success, trail=step_trail(steps),
+                                outcome=getattr(result, "summary", ""),
+                                langs=languages_of(steps, working_dir, task),
+                                working_dir=working_dir, now=now)
+        for lesson in lessons:
+            lesson.evidence[0]["reported_completion"] = reported
+            lesson.evidence[0]["verification"] = (verification.to_dict()
+                if isinstance(verification, OutcomeEvidence) else {"verdict": "unknown"})
+        return lessons
 
     def distill_attempts(self, task: str, attempts: Sequence[Dict[str, Any]],
                          language: str = "python", now: Optional[float] = None,
@@ -235,8 +249,9 @@ class LessonDistiller:
         scope: a scratch folder is not a project.
         """
         attempts = list(attempts)
-        if not attempts:
+        if not attempts or any(type(a.get("ok")) is not bool for a in attempts):
             return []
+        attempts = attempts[:3]
         retried = len(attempts) > 1
         note = (" It failed, saw the judge's feedback and tried again." if retried else "")
         prompt = FEEDBACK_PROMPT.format(retry_note=note, task=_short(task, 1500),
@@ -255,7 +270,7 @@ class LessonDistiller:
                              langs=[language] if language else [], working_dir="",
                              now=now, allow_project=False)
 
-    def _lessons(self, reply: str, task: str, *, success: bool, trail: str, outcome: Any,
+    def _lessons(self, reply: str, task: str, *, success: Optional[bool], trail: str, outcome: Any,
                  langs: List[str], working_dir: str, now: Optional[float],
                  allow_project: bool = True) -> List[Lesson]:
         now = time.time() if now is None else now

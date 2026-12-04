@@ -29,11 +29,12 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from core.learning_recency import describe_time, since_epoch
 from core.recency import parse_timestamp
+from core.outcome_verification import verified_reward
 
 log = logging.getLogger(__name__)
 
 # Order in which kinds are explained to a reader; all are shown newest first.
-KINDS = ("failed", "worked", "lesson", "procedure", "memory", "weak_answer",
+KINDS = ("failed", "worked", "unverified", "lesson", "procedure", "memory", "weak_answer",
          "study_candidate", "strategy", "research")
 
 
@@ -76,6 +77,7 @@ def collect_whats_new(
     digests: Any = None,
     per_source: int = 5,
     weak_confidence: float = 0.3,
+    verified_only: bool = False,
 ) -> List[Finding]:
     """Newest findings from the given stores, newest first.
 
@@ -91,6 +93,9 @@ def collect_whats_new(
         active      ActiveLearner          .top_learning_opportunities(limit, since)
         meta        MetaCognitiveController.recent_outcomes(since, limit)
         digests     RapidDigester          .top_actionable(limit, since)
+
+    Legacy experience/procedure outcomes are explicitly ``unverified`` in
+    browsing output; ``verified_only`` excludes them from production prompts.
     """
     cutoff = since_epoch(since)
     found: List[Finding] = []
@@ -101,7 +106,11 @@ def collect_whats_new(
 
     def from_experience():
         for exp in experience.recent(since=since, limit=per_source):
-            kind = "failed" if getattr(exp, "is_failure", False) else "worked"
+            reward = verified_reward(getattr(exp, "verification", None))
+            if verified_only and reward is None:
+                continue
+            kind = ("unverified" if reward is None else
+                    "failed" if reward == 0.0 or getattr(exp, "is_failure", False) else "worked")
             yield Finding(kind, exp.timestamp,
                           f"{_one_line(exp.query, 90)} -> {_one_line(exp.answer, 110)}",
                           "experience", subject=exp.query)
@@ -123,8 +132,11 @@ def collect_whats_new(
 
     def from_procedural():
         for exp in procedural.recent(since=since, limit=per_source):
-            verdict = "worked" if exp.success else "did not work"
-            yield Finding("procedure", exp.timestamp,
+            reward = verified_reward(getattr(exp, "verification", None))
+            if verified_only and reward is None:
+                continue
+            verdict = "unverified outcome" if reward is None else "worked" if reward == 1.0 else "did not work"
+            yield Finding("unverified" if reward is None else "procedure", exp.timestamp,
                           f"{_one_line(exp.action, 100)} {verdict}: "
                           f"{_one_line(exp.outcome, 90)}", "procedural")
 

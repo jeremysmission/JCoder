@@ -210,11 +210,22 @@ _NEEDS_MODEL = {"run", "study", "autopilot", "resume", "complete"}
 @click.option("--provider", default="", help=_PROVIDER_HELP)
 @click.option("--max-iterations", default=50, type=int)
 @click.option("--working-dir", default=".", help="Working directory for agent")
+@click.option("--verification-plan", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="Host-owned checks for this exact task (loaded before running)")
 def run(task, profile, mode, backend, model, endpoint, provider, max_iterations,
-        working_dir):
+        working_dir, verification_plan=None):
     """Run the agent on a single TASK."""
+    verifier = None
+    if verification_plan:
+        from core.verification_plan import VerificationPlan
+        try:
+            verifier = VerificationPlan(verification_plan, task=task, workspace=working_dir)
+        except (ValueError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
     stack = _build_stack(backend, model, endpoint, max_iterations,
                          working_dir, mode, profile, provider=provider)
+    if verifier is not None:
+        stack["bridge"].outcome_verifier = verifier
     cfg = stack["config"]
     agent = stack["agent"]
     console.print(f"[bold]Agent starting:[/bold] {task[:80]}")
@@ -226,7 +237,7 @@ def run(task, profile, mode, backend, model, endpoint, provider, max_iterations,
                   f"max_iter={cfg.max_iterations}\n")
     _prime(stack, task)
     result = agent.run(task)
-    tag = "[bold green][OK]" if result.success else "[bold red][FAIL]"
+    tag = "[bold green][COMPLETED]" if result.success else "[bold red][STOPPED]"
     console.print(f"\n{tag} {result.iterations} iterations, "
                   f"{result.tokens} tokens")
     console.print(f"[bold]Summary:[/bold] {result.summary}")
@@ -235,6 +246,8 @@ def run(task, profile, mode, backend, model, endpoint, provider, max_iterations,
     bridge = stack.get("bridge")
     if bridge:
         bridge.on_task_complete(task, result)
+    evidence = getattr(result, "verification", None)
+    console.print(f"[bold]Outcome verification:[/bold] {getattr(evidence, 'verdict', 'unknown')}")
     _print_session_id(agent)
     if result.steps:
         table = Table(title="Steps")
@@ -243,8 +256,10 @@ def run(task, profile, mode, backend, model, endpoint, provider, max_iterations,
         for i, step in enumerate(result.steps, 1):
             table.add_row(str(i), str(step)[:120])
         console.print(table)
-    if not result.success:
+    if not result.success or getattr(evidence, "reward", None) == 0.0:
         raise SystemExit(1)
+    if verifier is not None and getattr(evidence, "reward", None) is None:
+        raise SystemExit(2)
 
 
 @agent_cmd.command("study")
@@ -563,7 +578,7 @@ def telemetry_cmd(limit, failed):
         import datetime
         ts = datetime.datetime.fromtimestamp(e.timestamp).strftime("%m-%d %H:%M")
         table.add_row(e.query_id, e.query_text[:50],
-                      f"{e.confidence:.1f}", e.feedback or "-", ts)
+                      ("unknown" if e.confidence is None else f"{e.confidence:.1f}"), e.feedback or "-", ts)
     console.print(table)
 
 
